@@ -50,6 +50,7 @@ public class DatasourceService extends JPAServiceBase {
         types.put("mysql", "MySQL");
         types.put("doris", "Apache Doris");
         types.put("postgresql", "PostgreSQL");
+        types.put("dameng", "达梦数据库");
         types.put("mongodb", "MongoDB");
         types.put("elasticsearch", "Elasticsearch");
         types.put("neo4j", "Neo4j");

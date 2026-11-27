@@ -17,4 +17,9 @@ public class PostgreSQLConnector extends JDBCConnector {
         return super.open();
     }
 
+    @Override
+    public String driverClassName() {
+        return Driver.class.getName();
+    }
+
 }

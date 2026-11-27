@@ -52,7 +52,17 @@ public class KafkaSinkNode extends AbstractKafkaSink<Object> {
         if (DPUtil.empty(servers)) servers = options.at("/bootstrap").asText();
         if (DPUtil.empty(servers)) throw new IllegalArgumentException("Kafka写入节点未配置服务地址");
         String checkpoint = options.at("/checkpoint").asText();
-        if (DPUtil.empty(checkpoint)) checkpoint = "file:///tmp/fs-spark-kafka-" + safe(name);
+        if (DPUtil.empty(checkpoint)) {
+            String checkpointRoot = runner.diagram().at("/checkpoint/path").asText("");
+            checkpoint = DPUtil.empty(checkpointRoot)
+                    ? "file:///tmp/fs-spark-kafka/diagram-" + runner.diagram().at("/id").asInt(0)
+                    + "/cluster-" + runner.diagram().at("/clusterId").asInt(0)
+                    + "/sink-" + safe(name)
+                    : joinPath(checkpointRoot,
+                    "diagram-" + runner.diagram().at("/id").asInt(0)
+                            + "/cluster-" + runner.diagram().at("/clusterId").asInt(0)
+                            + "/sink-" + safe(name));
+        }
         String topic = options.at("/topic").asText();
         String topicKey = options.at("/topicKey").asText();
         if (DPUtil.empty(topic) && DPUtil.empty(topicKey)) {
@@ -130,6 +140,12 @@ public class KafkaSinkNode extends AbstractKafkaSink<Object> {
 
     private String safe(String value) {
         return DPUtil.empty(value) ? "sink" : value.replaceAll("[^A-Za-z0-9_-]", "_");
+    }
+
+    private String joinPath(String root, String child) {
+        String base = root.trim();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        return base + "/" + child;
     }
 
 }

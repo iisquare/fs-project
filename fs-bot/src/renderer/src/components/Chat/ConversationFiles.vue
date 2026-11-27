@@ -8,6 +8,7 @@
  *
  * 工作区树按项目声明的目录取（workspace:files 一次给全量条目，这里按路径拼成树），
  * 目录点一下展开收起、文件点一下用默认程序打开，右侧按钮在文件夹中定位（同一条交互见 FileActionUtil）；
+ * 两个清单的每一行也都能右键打开文件菜单，集中提供打开、定位与复制路径等操作；
  * 整行还能往外拖：拖到资源管理器 / 别的应用就是把这个文件交给它（原生拖放由主进程发起），
  * 拖回本应用的对话列（消息区 / 输入区）就是一条 @ 引用；
  * 交付清单从消息的工具调用里抽（core/FileRefs 的 deliveredTimeline）：最近交付的排在最前，
@@ -19,11 +20,14 @@
  */
 import { computed, ref, watch } from 'vue'
 import type { ChatMessage } from '@renderer/stores/chat'
+import { useDeliveryFiles } from '@renderer/core/DeliveryFiles'
 import { deliveredTimeline, type DeliveredEntry } from '@renderer/core/FileRefs'
+import type { FileContextMenuHandle, FileContextTarget } from '@renderer/core/FileContext'
 import { useFilesStore } from '@renderer/stores/files'
 import { useAgentStore } from '@renderer/stores/agents'
 import FileActionUtil from '@renderer/utils/FileActionUtil'
 import AgentActivity from './AgentActivity.vue'
+import FileContextMenu from './FileContextMenu.vue'
 
 const props = defineProps<{
   conversationId: string
@@ -73,6 +77,7 @@ const MAX_ROWS = 800
 const rows = ref<WorkspaceRow[]>([])
 const loading = ref(false)
 const error = ref('')
+const fileContextMenuRef = ref<FileContextMenuHandle | null>(null)
 /** 展开的目录：只记路径，重取工作区后仍按它展开 */
 const expanded = ref<string[]>([])
 /** 首次取到树时把根目录展开一次：进来看得见工作区里有什么，之后按用户的展开状态走 */
@@ -166,7 +171,12 @@ const PROCESS_PREVIEW = 6
 const processExpanded = ref(false)
 
 /** 交付清单：整段会话汇总，最近碰过的排在最前（见 core/FileRefs 的 deliveredTimeline） */
-const delivered = computed<DeliveredEntry[]>(() => deliveredTimeline(props.messages))
+const timeline = computed<DeliveredEntry[]>(() => deliveredTimeline(props.messages))
+/** 历史消息没有可靠的目录标记：显示前按当前磁盘类型统一过滤 */
+const delivered = useDeliveryFiles(
+  () => timeline.value,
+  () => String(props.projectId ?? '')
+)
 const finalFiles = computed(() => delivered.value.filter((item) => item.final))
 const processFiles = computed(() => delivered.value.filter((item) => !item.final))
 const panelTitle = computed(() => {
@@ -240,6 +250,7 @@ watch(
 watch(
   () => String(props.projectId ?? ''),
   () => {
+    fileContextMenuRef.value?.close()
     expanded.value = []
     seeded.value = false
     void load()
@@ -272,6 +283,19 @@ function revealPath(path: string): void {
 /** 拖出窗口：整行可拖（目录也行，拖到资源管理器就是复制这个文件夹） */
 function dragPath(path: string, event: DragEvent): void {
   FileActionUtil.dragOut(event, String(props.projectId ?? ''), path)
+}
+
+function localContextTarget(name: string, path: string, dir: boolean): FileContextTarget {
+  return { kind: 'local', name, path, dir }
+}
+
+function remoteContextTarget(name: string, url: string): FileContextTarget {
+  return { kind: 'remote', name, url }
+}
+
+/** 右键菜单只保留一个实例：目录树最多铺 800 行，不适合给每一行都挂一个下拉面板 */
+function showContextMenu(event: MouseEvent, target: FileContextTarget): void {
+  fileContextMenuRef.value?.open(event, target, String(props.projectId ?? ''))
 }
 </script>
 
@@ -335,6 +359,9 @@ function dragPath(path: string, event: DragEvent): void {
               class="file-row"
               draggable="true"
               @dragstart="dragPath(row.path, $event)"
+              @contextmenu="
+                showContextMenu($event, localContextTarget(row.name, row.path, row.dir))
+              "
             >
               <span class="row-indent" :style="{ width: `${row.depth * 12}px` }" />
               <!-- 目录：点一下展开收起 -->
@@ -434,6 +461,14 @@ function dragPath(path: string, event: DragEvent): void {
                   class="file-row"
                   :draggable="!file.url"
                   @dragstart="dragPath(file.path, $event)"
+                  @contextmenu="
+                    showContextMenu(
+                      $event,
+                      file.url
+                        ? remoteContextTarget(file.name, file.url)
+                        : localContextTarget(file.name, file.path, file.dir)
+                    )
+                  "
                 >
                   <a
                     v-if="file.url"
@@ -519,6 +554,8 @@ function dragPath(path: string, event: DragEvent): void {
         <AgentActivity :conversation-id="conversationId" :project-id="projectId" />
       </div>
     </div>
+
+    <FileContextMenu ref="fileContextMenuRef" />
   </div>
 </template>
 

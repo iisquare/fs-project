@@ -17,6 +17,8 @@ import BotApi from '@renderer/api/agent/BotApi'
 import { errorMessage } from '@renderer/utils/ErrorUtil'
 import { chatProfile, useChatStore, type ChatMention } from '@renderer/stores/chat'
 import type { Project } from '@renderer/db/ProjectDb'
+import ChatDisplaySettings from '@renderer/components/Chat/ChatDisplaySettings.vue'
+import ChatDisplayMenu from '@renderer/components/Chat/ChatDisplayMenu.vue'
 import ChatMessage from '@renderer/components/Chat/ChatMessage.vue'
 import ChatElevator from '@renderer/components/Chat/ChatElevator.vue'
 import ApprovalBanner from '@renderer/components/Chat/ApprovalBanner.vue'
@@ -124,51 +126,35 @@ const POLICY_LABELS: Record<string, string> = {
   full: '完全访问权限'
 }
 
-function setTableDisplayMode(command: string | number | object): void {
-  const mode = String(command)
-  if ('wrap' === mode || 'nowrap' === mode) chatView.setTableMode(mode)
-  closeViewMenu()
+function stepChatZoom(delta: number): void {
+  chatView.setZoom(chatView.zoom + delta)
 }
 
-const tableModeLabel = computed(() => ('wrap' === chatView.tableMode ? '自动换行' : '不换行'))
-const codeModeLabel = computed(() => ('wrap' === chatView.codeMode ? '自动换行' : '不换行'))
-const viewMenuLabel = computed(
-  () => `正文格式设置：表格${tableModeLabel.value}，代码块${codeModeLabel.value}`
-)
-const viewMenuVisible = ref(false)
-const formatMenuPanelRef = ref<HTMLElement | null>(null)
-const formatSubmenuSide = ref<'left' | 'right'>('left')
+let bubbleZoomWheelAt = 0
 
-function closeViewMenu(): void {
-  viewMenuVisible.value = false
+/** Ctrl + 滚轮只缩放指针所在的气泡；普通滚动、输入框与侧栏保持原有行为。 */
+function zoomBubbleByWheel(event: WheelEvent): void {
+  if (!event.ctrlKey || !event.deltaY) return
+  const target = event.target instanceof Element ? event.target : null
+  if (!target?.closest('.chat-bubble')) return
+  event.preventDefault()
+  const now = performance.now()
+  if (now - bubbleZoomWheelAt < 70) return
+  bubbleZoomWheelAt = now
+  stepChatZoom(event.deltaY < 0 ? 5 : -5)
 }
 
-function setCodeDisplayMode(command: string | number | object): void {
-  const mode = String(command)
-  if ('wrap' === mode || 'nowrap' === mode) chatView.setCodeMode(mode)
-  closeViewMenu()
+function stepChatFontSize(delta: number): void {
+  chatView.setFontSize(chatView.fontSize + delta)
 }
 
-function updateFormatSubmenuSide(): void {
-  const panel = formatMenuPanelRef.value
-  if (!panel) return
-  const rect = panel.getBoundingClientRect()
-  const required = 266
-  const leftSpace = Math.max(0, rect.left)
-  const rightSpace = Math.max(0, window.innerWidth - rect.right)
-  formatSubmenuSide.value = rightSpace >= required || rightSpace >= leftSpace ? 'right' : 'left'
+function stepChatLineHeight(delta: number): void {
+  chatView.setLineHeight(Number((chatView.lineHeight + delta).toFixed(1)))
 }
 
-async function handleViewMenuVisible(open: boolean): Promise<void> {
-  window.removeEventListener('resize', updateFormatSubmenuSide)
-  if (!open) return
-  await nextTick()
-  updateFormatSubmenuSide()
-  window.addEventListener('resize', updateFormatSubmenuSide)
+function resetChatDisplay(): void {
+  chatView.resetContentDisplay()
 }
-
-watch(viewMenuVisible, (open) => void handleViewMenuVisible(open))
-onBeforeUnmount(() => window.removeEventListener('resize', updateFormatSubmenuSide))
 
 /** 当前会话：历史里的那条，或还没发过消息、还没落库的新会话 */
 const conversation = computed(() => conversationStore.current)
@@ -833,23 +819,23 @@ async function uploadFiles(): Promise<void> {
                 >等待用户</el-tag
               >
               <span class="conversation-view-menu">
-                <el-popover
-                  v-model:visible="viewMenuVisible"
-                  trigger="click"
+                <ChatDisplayMenu
                   placement="bottom-end"
-                  popper-class="conversation-view-menu-popover"
-                  :show-arrow="false"
-                  :width="260"
+                  label="气泡菜单"
+                  trigger-label="更多"
+                  show-reset
+                  reset-label="恢复默认显示与换行设置"
+                  @reset="resetChatDisplay"
                 >
-                  <template #reference>
+                  <template #trigger="{ visible, label }">
                     <button
                       type="button"
                       class="conversation-view-trigger"
-                      :class="{ 'is-active': viewMenuVisible }"
-                      :title="viewMenuLabel"
-                      :aria-label="viewMenuLabel"
+                      :class="{ 'is-active': visible }"
+                      :title="label"
+                      :aria-label="label"
                       aria-haspopup="menu"
-                      :aria-expanded="viewMenuVisible"
+                      :aria-expanded="visible"
                     >
                       <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
                         <circle cx="3.5" cy="8" r="1.25" fill="currentColor" />
@@ -859,248 +845,17 @@ async function uploadFiles(): Promise<void> {
                     </button>
                   </template>
 
-                  <div
-                    ref="formatMenuPanelRef"
-                    class="conversation-format-menu"
-                    role="menu"
-                    :aria-label="viewMenuLabel"
-                    @keydown.esc.stop="closeViewMenu"
-                  >
-                    <div
-                      class="conversation-format-row"
-                      role="menuitem"
-                      tabindex="0"
-                      aria-haspopup="menu"
-                    >
-                      <svg
-                        class="conversation-format-icon"
-                        viewBox="0 0 16 16"
-                        width="15"
-                        height="15"
-                        aria-hidden="true"
-                      >
-                        <rect
-                          x="2.2"
-                          y="3.2"
-                          width="11.6"
-                          height="9.6"
-                          rx="1"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="1.2"
-                        />
-                        <path
-                          d="M2.2 6.4h11.6M2.2 9.7h11.6M6.2 3.2v9.6M10.2 3.2v9.6"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="1.1"
-                        />
-                      </svg>
-                      <span class="view-option-copy">
-                        <span>表格换行</span>
-                        <small>当前：{{ tableModeLabel }}</small>
-                      </span>
-                      <svg
-                        class="conversation-format-arrow"
-                        viewBox="0 0 12 12"
-                        width="11"
-                        height="11"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="m4.6 2.8 3.2 3.2-3.2 3.2"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="1.25"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-
-                      <div
-                        class="conversation-format-submenu"
-                        :class="{ 'is-right': 'right' === formatSubmenuSide }"
-                        role="menu"
-                        aria-label="表格换行"
-                      >
-                        <div class="conversation-format-submenu-title">表格显示方式</div>
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          class="conversation-format-option"
-                          :class="{ 'is-selected': 'wrap' === chatView.tableMode }"
-                          :aria-checked="'wrap' === chatView.tableMode"
-                          @click="setTableDisplayMode('wrap')"
-                        >
-                          <span class="view-option-copy">
-                            <span>自动换行</span>
-                            <small>按消息宽度折行，减少横向滚动</small>
-                          </span>
-                          <svg
-                            v-if="'wrap' === chatView.tableMode"
-                            class="view-option-check"
-                            viewBox="0 0 16 16"
-                            width="13"
-                            height="13"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="m3.3 8.2 3 3 6.4-6.6"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="1.5"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          class="conversation-format-option"
-                          :class="{ 'is-selected': 'nowrap' === chatView.tableMode }"
-                          :aria-checked="'nowrap' === chatView.tableMode"
-                          @click="setTableDisplayMode('nowrap')"
-                        >
-                          <span class="view-option-copy">
-                            <span>不换行</span>
-                            <small>保持表格宽度，横向滚动</small>
-                          </span>
-                          <svg
-                            v-if="'nowrap' === chatView.tableMode"
-                            class="view-option-check"
-                            viewBox="0 0 16 16"
-                            width="13"
-                            height="13"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="m3.3 8.2 3 3 6.4-6.6"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="1.5"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            />
-                          </svg>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div
-                      class="conversation-format-row"
-                      role="menuitem"
-                      tabindex="0"
-                      aria-haspopup="menu"
-                    >
-                      <svg
-                        class="conversation-format-icon"
-                        viewBox="0 0 16 16"
-                        width="15"
-                        height="15"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="m5.7 4.4-3.2 3.6 3.2 3.6M10.3 4.4l3.2 3.6-3.2 3.6M9.1 2.8 6.9 13.2"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="1.2"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-                      <span class="view-option-copy">
-                        <span>代码块换行</span>
-                        <small>当前：{{ codeModeLabel }}</small>
-                      </span>
-                      <svg
-                        class="conversation-format-arrow"
-                        viewBox="0 0 12 12"
-                        width="11"
-                        height="11"
-                        aria-hidden="true"
-                      >
-                        <path
-                          d="m4.6 2.8 3.2 3.2-3.2 3.2"
-                          fill="none"
-                          stroke="currentColor"
-                          stroke-width="1.25"
-                          stroke-linecap="round"
-                          stroke-linejoin="round"
-                        />
-                      </svg>
-
-                      <div
-                        class="conversation-format-submenu"
-                        :class="{ 'is-right': 'right' === formatSubmenuSide }"
-                        role="menu"
-                        aria-label="代码块换行"
-                      >
-                        <div class="conversation-format-submenu-title">代码块显示方式</div>
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          class="conversation-format-option"
-                          :class="{ 'is-selected': 'wrap' === chatView.codeMode }"
-                          :aria-checked="'wrap' === chatView.codeMode"
-                          @click="setCodeDisplayMode('wrap')"
-                        >
-                          <span class="view-option-copy">
-                            <span>自动换行</span>
-                            <small>长代码按消息宽度折行，保留缩进</small>
-                          </span>
-                          <svg
-                            v-if="'wrap' === chatView.codeMode"
-                            class="view-option-check"
-                            viewBox="0 0 16 16"
-                            width="13"
-                            height="13"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="m3.3 8.2 3 3 6.4-6.6"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="1.5"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            />
-                          </svg>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitemradio"
-                          class="conversation-format-option"
-                          :class="{ 'is-selected': 'nowrap' === chatView.codeMode }"
-                          :aria-checked="'nowrap' === chatView.codeMode"
-                          @click="setCodeDisplayMode('nowrap')"
-                        >
-                          <span class="view-option-copy">
-                            <span>不换行</span>
-                            <small>保持代码行宽，横向滚动查看</small>
-                          </span>
-                          <svg
-                            v-if="'nowrap' === chatView.codeMode"
-                            class="view-option-check"
-                            viewBox="0 0 16 16"
-                            width="13"
-                            height="13"
-                            aria-hidden="true"
-                          >
-                            <path
-                              d="m3.3 8.2 3 3 6.4-6.6"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="1.5"
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                            />
-                          </svg>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </el-popover>
+                  <template #settings>
+                    <ChatDisplaySettings
+                      :zoom="chatView.zoom"
+                      :font-size="chatView.fontSize"
+                      :line-height="chatView.lineHeight"
+                      @zoom-step="stepChatZoom"
+                      @font-size-step="stepChatFontSize"
+                      @line-height-step="stepChatLineHeight"
+                    />
+                  </template>
+                </ChatDisplayMenu>
               </span>
             </header>
 
@@ -1110,6 +865,7 @@ async function uploadFiles(): Promise<void> {
           -->
             <div
               class="conversation-column"
+              @wheel="zoomBubbleByWheel"
               @dragenter="onDragEnter"
               @dragover="onDragOver"
               @dragleave="onDragLeave"
@@ -1851,6 +1607,129 @@ $chat-max: 768px; /* 内容列最大宽度：气泡与输入框共用 */
   flex-direction: column;
   gap: 2px;
   width: 100%;
+}
+
+.conversation-display-note {
+  padding: 3px 10px 5px;
+  color: var(--el-text-color-placeholder);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.conversation-display-row {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  transition: background-color 0.16s;
+
+  &:hover {
+    background: var(--el-fill-color-lighter);
+  }
+}
+
+.conversation-display-symbol {
+  display: grid;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-light);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.conversation-display-label {
+  min-width: 0;
+  flex: 1;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.conversation-display-stepper {
+  display: inline-flex;
+  flex: none;
+  height: 30px;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 7px;
+  background: var(--el-bg-color);
+
+  button {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    place-items: center;
+    border: 0;
+    color: var(--el-text-color-secondary);
+    background: transparent;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    transition:
+      color 0.16s,
+      background-color 0.16s;
+
+    &:hover:not(:disabled),
+    &:focus-visible {
+      color: var(--el-color-primary);
+      background: var(--el-color-primary-light-9);
+      outline: none;
+    }
+
+    &:disabled {
+      color: var(--el-text-color-disabled);
+      cursor: default;
+    }
+  }
+
+  output {
+    display: inline-flex;
+    min-width: 54px;
+    height: 100%;
+    align-items: center;
+    justify-content: center;
+    padding: 0 5px;
+    color: var(--el-text-color-primary);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+}
+
+.conversation-display-reset {
+  display: flex;
+  width: 100%;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 4px;
+  border: 0;
+  border-top: 1px solid var(--el-border-color-extra-light);
+  border-radius: 0 0 7px 7px;
+  color: var(--el-text-color-placeholder);
+  background: transparent;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    color 0.16s,
+    background-color 0.16s;
+
+  &:hover,
+  &:focus-visible {
+    color: var(--el-color-primary);
+    background: var(--el-fill-color-light);
+    outline: none;
+  }
 }
 
 .conversation-format-row {

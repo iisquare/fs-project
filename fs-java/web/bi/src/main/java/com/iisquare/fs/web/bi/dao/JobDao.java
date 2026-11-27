@@ -10,6 +10,12 @@ public interface JobDao extends DaoBase<Job, Integer> {
 
     List<Job> findAllByStateIn(Collection<String> states);
 
+    List<Job> findAllByStateInAndModelNot(Collection<String> states, String model);
+
     int countByDiagramIdAndState(Integer diagramId, String state);
+
+    long countByDeploymentId(Integer deploymentId);
+
+    long countByState(String state);
 
 }

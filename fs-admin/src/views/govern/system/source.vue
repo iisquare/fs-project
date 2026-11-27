@@ -86,7 +86,7 @@ onMounted(() => {
       <form-search-item label="版本" prop="version">
         <el-input v-model="filters.version" clearable />
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" :loading="loading" @click="refresh(true, false)">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

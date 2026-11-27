@@ -419,6 +419,11 @@ declare global {
           conversationId?: string
         ) => Promise<{ path: string }>
         files: (projectId: string) => Promise<WorkspaceFile[]>
+        /** 判定一组本机路径当前是文件还是目录：交付清单据此过滤目录，历史消息同样重新判定 */
+        classify: (
+          projectId: string,
+          paths: string[]
+        ) => Promise<Array<{ path: string; dir: boolean }>>
         search: (projectId: string, keyword: string) => Promise<WorkspaceMatch[]>
         /** 文本替换：在指定行范围内把 find 换成新文（find 与替换内容都支持多行与特殊字符） */
         replace: (

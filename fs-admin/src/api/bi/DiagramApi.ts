@@ -49,4 +49,13 @@ export default {
   deleteJar(id: string, tips = {}) {
     return base.post('/diagram/jar/delete', { id }, tips)
   },
+  excelList(params: any = {}, tips = {}) {
+    return base.post('/diagram/excel/list', params, tips)
+  },
+  uploadExcel(file: File, tips = {}) {
+    return base.form('/diagram/excel/upload', { file }, tips)
+  },
+  deleteExcel(id: string, tips = {}) {
+    return base.post('/diagram/excel/delete', { id }, tips)
+  },
 }

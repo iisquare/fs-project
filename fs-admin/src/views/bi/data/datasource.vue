@@ -86,6 +86,10 @@ const kafkaJaasPlaceholder = computed(() => {
   return 'org.apache.kafka.common.security.plain.PlainLoginModule required username="..." password="...";'
 })
 watch(() => form.value?.type, (type) => {
+  if (type === 'dameng') {
+    form.value.content ||= {}
+    if (!form.value.content.port) form.value.content.port = 5236
+  }
   if (type !== 'kafka') return
   form.value.content ||= {}
   if (!form.value.content.securityProtocol) form.value.content.securityProtocol = 'PLAINTEXT'
@@ -182,7 +186,7 @@ const handleTest = () => {
           <el-option v-for="(value, key) in config.status" :key="key" :value="key" :label="value" />
         </el-select>
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>
@@ -243,11 +247,11 @@ const handleTest = () => {
         <el-descriptions-item label="修改时间">{{ DateUtil.format(form.updatedTime) }}</el-descriptions-item>
       </el-descriptions>
       <layout-heading title="连接配置" />
-      <el-descriptions border :column="2" label-width="100px" v-if="['mysql', 'doris', 'postgresql'].includes(form.type)">
+      <el-descriptions border :column="2" label-width="100px" v-if="['mysql', 'doris', 'postgresql', 'dameng'].includes(form.type)">
         <el-descriptions-item label="主机地址">{{ form.content?.host }}</el-descriptions-item>
         <el-descriptions-item label="端口">{{ form.content?.port }}</el-descriptions-item>
-        <el-descriptions-item label="数据库名" :span="2">
-          {{ form.content?.database || (form.type === 'postgresql' ? '未指定（使用默认数据库）' : '未指定（展示全部可见数据库）') }}
+        <el-descriptions-item :label="form.type === 'dameng' ? 'Schema' : '数据库名'" :span="2">
+          {{ form.content?.database || (['postgresql', 'dameng'].includes(form.type) ? '未指定（使用默认数据库/模式）' : '未指定（展示全部可见数据库）') }}
         </el-descriptions-item>
         <el-descriptions-item label="用户名">{{ form.content?.username }}</el-descriptions-item>
         <el-descriptions-item label="密码"><form-password v-model="form.content.password" /></el-descriptions-item>
@@ -329,13 +333,13 @@ const handleTest = () => {
         </template>
       </layout-heading>
       <el-alert :type="ApiUtil.failed(lastTestResult) ? 'warning' : 'success'" show-icon :title="lastTestResult?.message" :description="lastTestResult?.data" :closable="false" v-if="lastTestResult" />
-      <el-descriptions border :column="2" label-width="100px" v-if="['mysql', 'doris', 'postgresql'].includes(form.type)">
+      <el-descriptions border :column="2" label-width="100px" v-if="['mysql', 'doris', 'postgresql', 'dameng'].includes(form.type)">
         <el-descriptions-item label="主机地址"><el-input v-model="form.content.host" /></el-descriptions-item>
         <el-descriptions-item label="端口"><form-input-number v-model="form.content.port" /></el-descriptions-item>
-        <el-descriptions-item label="数据库名" :span="2">
+        <el-descriptions-item :label="form.type === 'dameng' ? 'Schema' : '数据库名'" :span="2">
           <el-input
             v-model="form.content.database"
-            placeholder="可留空；MySQL/Doris 留空时展示全部可见数据库，Postgres 默认连接用户同名数据库"
+            placeholder="可留空；MySQL/Doris 留空时展示全部可见数据库，Postgres 默认连接用户同名数据库，达梦填写 Schema"
           />
         </el-descriptions-item>
         <el-descriptions-item label="用户名"><el-input v-model="form.content.username" /></el-descriptions-item>

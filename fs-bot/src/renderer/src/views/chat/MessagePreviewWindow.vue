@@ -2,13 +2,22 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import Vditor from 'vditor'
+import 'vditor/dist/index.css'
 import ChatMarkdown from '@renderer/components/Chat/ChatMarkdown.vue'
-import ChatFormatMenu from '@renderer/components/Chat/ChatFormatMenu.vue'
+import ChatDisplayMenu from '@renderer/components/Chat/ChatDisplayMenu.vue'
+import LayoutIcon from '@renderer/components/Layout/LayoutIcon.vue'
+import { vditorCdn } from '@renderer/core/VditorMarkdown'
 import type { MessageExportFormat, MessagePreviewPayload } from '../../../../shared/message-export'
 
 interface ChatMarkdownHandle {
   buildExportHtml: () => Promise<string>
   buildPlainText: () => Promise<string>
+}
+
+interface ScrollbarHandle {
+  setScrollTop: (value: number) => void
+  setScrollLeft: (value: number) => void
 }
 
 const route = useRoute()
@@ -19,7 +28,13 @@ const exporting = ref(false)
 const printing = ref(false)
 const copied = ref(false)
 const markdownRef = ref<ChatMarkdownHandle | null>(null)
+const markdownDraft = ref('')
+const editorHostRef = ref<HTMLElement | null>(null)
+const sourceScrollRef = ref<ScrollbarHandle | null>(null)
+const editingMode = ref(false)
+let markdownEditor: Vditor | null = null
 const DISPLAY_SETTINGS_KEY = 'fs_message_preview_display'
+const EDITOR_SPLIT_KEY = 'fs_message_editor_split'
 const DEFAULT_DISPLAY_SETTINGS = {
   zoom: 100,
   fontSize: 15,
@@ -97,6 +112,34 @@ watch(
 )
 
 const title = computed(() => payload.value?.title || '模型回复')
+const currentContent = computed(() => markdownDraft.value)
+const draftDirty = computed(
+  () => Boolean(payload.value) && markdownDraft.value !== payload.value?.content
+)
+const draftLineCount = computed(() => markdownDraft.value.split(/\r\n|\r|\n/).length)
+const draftCharCount = computed(() => markdownDraft.value.length)
+const editorSplitSize = ref(restoreEditorSplit())
+
+watch(
+  [title, draftDirty],
+  ([nextTitle, dirty]) => {
+    document.title = dirty ? `${nextTitle} · 临时修改 - fs-bot` : `${nextTitle} - fs-bot`
+  },
+  { immediate: true }
+)
+
+function restoreEditorSplit(): string {
+  const ratio = Number(localStorage.getItem(EDITOR_SPLIT_KEY))
+  return `${Number.isFinite(ratio) ? Math.min(70, Math.max(30, ratio)) : 46}%`
+}
+
+function saveEditorSplit(_index: number, sizes: number[]): void {
+  const total = sizes.reduce((sum, size) => sum + size, 0)
+  if (!total) return
+  const ratio = Math.round((sizes[0] / total) * 100)
+  editorSplitSize.value = `${ratio}%`
+  localStorage.setItem(EDITOR_SPLIT_KEY, String(ratio))
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -109,12 +152,13 @@ function filenameStem(): string {
 }
 
 async function copyContent(): Promise<void> {
-  const content = payload.value?.content ?? ''
+  const content = currentContent.value
   if (!content) return
   try {
     await navigator.clipboard.writeText(content)
     copied.value = true
     window.setTimeout(() => (copied.value = false), 1500)
+    ElMessage.success('已复制 Markdown')
   } catch {
     ElMessage.error('复制失败')
   }
@@ -154,9 +198,98 @@ function stepDisplaySetting(
 
 /** Ctrl + 滚轮：向上放大、向下缩小；普通滚轮仍保持页面滚动。 */
 function zoomByWheel(event: WheelEvent): void {
-  if (!event.ctrlKey || !event.deltaY || !payload.value) return
+  if (editingMode.value || !event.ctrlKey || !event.deltaY || !payload.value) return
   event.preventDefault()
   stepDisplaySetting('zoom', event.deltaY < 0 ? 5 : -5, 75, 200)
+}
+
+function mountMarkdownEditor(): void {
+  const host = editorHostRef.value
+  if (!host || markdownEditor) return
+  markdownEditor = new Vditor(host, {
+    mode: 'sv',
+    value: markdownDraft.value,
+    lang: 'zh_CN',
+    cdn: vditorCdn(),
+    height: 'auto',
+    minHeight: 0,
+    width: '100%',
+    icon: 'material',
+    theme: 'classic',
+    tab: '  ',
+    toolbar: [],
+    toolbarConfig: { hide: true, pin: false },
+    counter: { enable: false },
+    cache: { enable: false, id: 'fs-bot-message-editor' },
+    resize: { enable: false },
+    outline: { enable: false, position: 'left' },
+    preview: {
+      mode: 'editor',
+      delay: 0,
+      actions: []
+    },
+    link: { isOpen: false },
+    image: { isPreview: false },
+    input: (value) => {
+      markdownDraft.value = value
+    },
+    after: () => {
+      requestAnimationFrame(() => {
+        markdownEditor?.focus()
+        sourceScrollRef.value?.setScrollLeft(0)
+        sourceScrollRef.value?.setScrollTop(0)
+        requestAnimationFrame(() => {
+          sourceScrollRef.value?.setScrollLeft(0)
+          sourceScrollRef.value?.setScrollTop(0)
+        })
+      })
+    }
+  })
+}
+
+function destroyMarkdownEditor(): void {
+  markdownEditor?.destroy()
+  markdownEditor = null
+}
+
+function startMarkdownEdit(): void {
+  if (!payload.value) return
+  editingMode.value = true
+  void nextTick(mountMarkdownEditor)
+}
+
+function exitMarkdownEdit(): void {
+  destroyMarkdownEditor()
+  editingMode.value = false
+  void nextTick(observeZoomContent)
+}
+
+function restoreDraft(): void {
+  if (!payload.value) return
+  markdownDraft.value = payload.value.content
+  markdownEditor?.setValue(markdownDraft.value, true)
+  void nextTick(() => markdownEditor?.focus())
+}
+
+function onMoreAction(command: string | number | object): void {
+  const action = String(command)
+  if ('copy' === action) {
+    void copyContent()
+    return
+  }
+  if ('edit' === action) {
+    startMarkdownEdit()
+    return
+  }
+  if ('restore' === action) {
+    restoreDraft()
+    return
+  }
+  if ('print' === action) {
+    void printPreview()
+    return
+  }
+  if (['pdf', 'docx', 'txt', 'markdown'].includes(action)) void download(action)
 }
 
 async function download(format: string | number | object): Promise<void> {
@@ -169,7 +302,7 @@ async function download(format: string | number | object): Promise<void> {
     const isDocument = 'docx' === kind || 'pdf' === kind
     const content =
       'markdown' === kind
-        ? payload.value.content
+        ? currentContent.value
         : 'txt' === kind
           ? await markdownRef.value.buildPlainText()
           : ''
@@ -201,7 +334,7 @@ onMounted(async () => {
   try {
     payload.value = windowId ? await window.ipc.messageWindow.load(windowId) : null
     if (!payload.value) throw new Error('预览内容不存在或窗口已失效')
-    document.title = `${title.value} - fs-bot`
+    markdownDraft.value = payload.value.content
     await nextTick()
   } catch (error) {
     ElMessage.error(errorText(error))
@@ -213,139 +346,29 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   zoomResizeObserver?.disconnect()
   zoomResizeObserver = null
+  destroyMarkdownEditor()
 })
 </script>
 
 <template>
-  <div class="message-preview-window" @wheel.ctrl.prevent="zoomByWheel">
-    <header class="preview-toolbar">
-      <div class="preview-toolbar__top">
-        <div class="preview-heading">
-          <span class="preview-mark" aria-hidden="true">
-            <svg viewBox="0 0 20 20">
-              <path
-                d="M5.2 2.8h6.2l3.4 3.4v9.9a1.1 1.1 0 0 1-1.1 1.1H5.2a1.1 1.1 0 0 1-1.1-1.1V3.9a1.1 1.1 0 0 1 1.1-1.1z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.35"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M11.2 2.9v3.5h3.5M6.8 9.1h5.3M6.8 12h6.1M6.8 14.8h3.8"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.3"
-                stroke-linecap="round"
-              />
-            </svg>
-          </span>
-          <span class="preview-title">
-            <span class="preview-eyebrow">模型回复预览</span>
-            <strong>{{ title }}</strong>
-          </span>
-        </div>
-        <div class="preview-actions" role="toolbar" aria-label="回复预览操作">
-          <el-button class="preview-control" :disabled="!payload" @click="copyContent">
-            <svg v-if="copied" class="control-icon" viewBox="0 0 16 16" aria-hidden="true">
-              <path
-                d="m3.4 8.2 3 3 6.2-6.4"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-            <svg v-else class="control-icon" viewBox="0 0 16 16" aria-hidden="true">
-              <rect
-                x="5.8"
-                y="5.8"
-                width="7.6"
-                height="7.6"
-                rx="1.6"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.2"
-              />
-              <path
-                d="M10.3 3.8H4.8A1.6 1.6 0 0 0 3.2 5.4v5.5"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.2"
-                stroke-linecap="round"
-              />
-            </svg>
-            <span class="control-label">{{ copied ? '已复制' : '复制' }}</span>
-          </el-button>
-          <el-button
-            class="preview-control"
-            :disabled="!payload || printing"
-            :loading="printing"
-            title="打印"
-            @click="printPreview"
-          >
-            <svg class="control-icon" viewBox="0 0 16 16" aria-hidden="true">
-              <path
-                d="M4.3 5.3V2.6h7.4v2.7M4.3 11.3H3.1a1.1 1.1 0 0 1-1.1-1.1V6.6a1.1 1.1 0 0 1 1.1-1.1h9.8a1.1 1.1 0 0 1 1.1 1.1v3.6a1.1 1.1 0 0 1-1.1 1.1h-1.2"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <rect
-                x="4.3"
-                y="9.2"
-                width="7.4"
-                height="4.2"
-                rx="0.7"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.2"
-              />
-              <path
-                d="M11.8 7h.1"
-                stroke="currentColor"
-                stroke-width="1.6"
-                stroke-linecap="round"
-              />
-            </svg>
-            <span class="control-label">{{ printing ? '准备中' : '打印' }}</span>
-          </el-button>
-          <el-dropdown trigger="click" :disabled="!payload || exporting" @command="download">
-            <el-button class="preview-download" type="primary" :loading="exporting">
-              <svg class="control-icon" viewBox="0 0 16 16" aria-hidden="true">
-                <path
-                  d="M8 2.4v7.2m0 0L5.2 6.8M8 9.6l2.8-2.8M3.2 11.4v1.1a1.1 1.1 0 0 0 1.1 1.1h7.4a1.1 1.1 0 0 0 1.1-1.1v-1.1"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.3"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <span>{{ exporting ? '导出中' : '下载' }}</span>
-              <svg class="control-caret" viewBox="0 0 12 12" aria-hidden="true">
-                <path
-                  d="m3.2 4.7 2.8 2.9 2.8-2.9"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.25"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            </el-button>
-            <template #dropdown>
-              <el-dropdown-menu>
-                <el-dropdown-item command="pdf">PDF 文档 (.pdf)</el-dropdown-item>
-                <el-dropdown-item command="docx">Word 文档 (.docx)</el-dropdown-item>
-                <el-dropdown-item command="txt">纯文本 (.txt)</el-dropdown-item>
-                <el-dropdown-item command="markdown">Markdown 文档 (.md)</el-dropdown-item>
-              </el-dropdown-menu>
-            </template>
-          </el-dropdown>
-        </div>
+  <div
+    class="message-preview-window"
+    :class="{ 'is-markdown-editor': editingMode }"
+    @wheel.ctrl="zoomByWheel"
+  >
+    <header v-if="!editingMode" class="preview-toolbar">
+      <div class="preview-heading">
+        <span class="preview-mark" aria-hidden="true">
+          <LayoutIcon name="chat.document" />
+        </span>
+        <span class="preview-title">
+          <span class="preview-eyebrow">模型回复预览</span>
+          <strong>{{ title }}</strong>
+        </span>
+        <span v-if="draftDirty" class="preview-dirty-badge">
+          <span aria-hidden="true" />
+          临时修改
+        </span>
       </div>
 
       <div class="preview-formatbar" role="toolbar" aria-label="显示调整">
@@ -358,7 +381,7 @@ onBeforeUnmount(() => {
             aria-label="缩小内容"
             @click="stepDisplaySetting('zoom', -5, 75, 200)"
           >
-            −
+            <LayoutIcon name="chat.minus" class="control-icon" aria-hidden="true" />
           </button>
           <output>{{ display.zoom }}%</output>
           <button
@@ -368,7 +391,7 @@ onBeforeUnmount(() => {
             aria-label="放大内容"
             @click="stepDisplaySetting('zoom', 5, 75, 200)"
           >
-            +
+            <LayoutIcon name="chat.plus" class="control-icon" aria-hidden="true" />
           </button>
         </div>
         <div class="format-stepper">
@@ -380,7 +403,7 @@ onBeforeUnmount(() => {
             aria-label="减小字号"
             @click="stepDisplaySetting('fontSize', -1, 13, 24)"
           >
-            −
+            <LayoutIcon name="chat.minus" class="control-icon" aria-hidden="true" />
           </button>
           <output>{{ display.fontSize }} px</output>
           <button
@@ -390,7 +413,7 @@ onBeforeUnmount(() => {
             aria-label="增大字号"
             @click="stepDisplaySetting('fontSize', 1, 13, 24)"
           >
-            +
+            <LayoutIcon name="chat.plus" class="control-icon" aria-hidden="true" />
           </button>
         </div>
         <div class="format-stepper">
@@ -402,7 +425,7 @@ onBeforeUnmount(() => {
             aria-label="减小行距"
             @click="stepDisplaySetting('lineHeight', -0.1, 1.4, 2.4, 1)"
           >
-            −
+            <LayoutIcon name="chat.minus" class="control-icon" aria-hidden="true" />
           </button>
           <output>{{ display.lineHeight.toFixed(1) }}</output>
           <button
@@ -412,85 +435,146 @@ onBeforeUnmount(() => {
             aria-label="增大行距"
             @click="stepDisplaySetting('lineHeight', 0.1, 1.4, 2.4, 1)"
           >
-            +
+            <LayoutIcon name="chat.plus" class="control-icon" aria-hidden="true" />
           </button>
         </div>
-        <ChatFormatMenu
+        <ChatDisplayMenu
           placement="bottom-end"
-          label="设置"
+          label="正文格式设置"
           trigger-label="设置"
           show-reset
-          reset-label="恢复默认显示设置"
+          reset-label="恢复默认显示与换行设置"
           @reset="resetDisplaySettings"
         >
           <template #trigger="{ visible, label, shortLabel }">
             <button
               type="button"
-              class="format-select-button"
+              class="preview-control format-select-button"
               :class="{ 'is-active': visible }"
               :title="label"
               :aria-label="label"
               aria-haspopup="menu"
               :aria-expanded="visible"
             >
-              <svg class="control-icon" viewBox="0 0 16 16" aria-hidden="true">
-                <path
-                  d="M2.4 4.2h3.4M8.6 4.2h5M2.4 8h5.6M11.4 8h2.2M2.4 11.8h4.8M10 11.8h3.6"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.2"
-                  stroke-linecap="round"
-                />
-                <circle
-                  cx="7.2"
-                  cy="4.2"
-                  r="1.25"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.2"
-                />
-                <circle
-                  cx="9.8"
-                  cy="8"
-                  r="1.25"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.2"
-                />
-                <circle
-                  cx="8.4"
-                  cy="11.8"
-                  r="1.25"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.2"
-                />
-              </svg>
+              <LayoutIcon name="chat.settings" class="control-icon" aria-hidden="true" />
               <span>{{ shortLabel }}</span>
-              <svg class="control-caret" viewBox="0 0 12 12" aria-hidden="true">
-                <path
-                  d="m3.2 4.7 2.8 2.9 2.8-2.9"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.25"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <LayoutIcon name="chat.chevronDown" class="control-caret" aria-hidden="true" />
             </button>
           </template>
-        </ChatFormatMenu>
+        </ChatDisplayMenu>
+      </div>
+
+      <div class="preview-actions" role="toolbar" aria-label="更多预览操作">
+        <el-dropdown trigger="click" :disabled="!payload" @command="onMoreAction">
+          <el-button class="preview-more" title="更多操作">
+            <LayoutIcon name="chat.more" class="control-icon" aria-hidden="true" />
+            <span>更多</span>
+            <LayoutIcon name="chat.chevronDown" class="control-caret" aria-hidden="true" />
+          </el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="copy">
+                <template #icon>
+                  <LayoutIcon name="chat.copy" />
+                </template>
+                复制 Markdown
+              </el-dropdown-item>
+              <el-dropdown-item command="edit">
+                <template #icon>
+                  <LayoutIcon name="chat.edit" />
+                </template>
+                临时编辑
+              </el-dropdown-item>
+              <el-dropdown-item v-if="draftDirty" command="restore">
+                <template #icon>
+                  <LayoutIcon name="chat.restore" />
+                </template>
+                还原原文
+              </el-dropdown-item>
+              <el-dropdown-item command="print" :disabled="printing">
+                <template #icon>
+                  <LayoutIcon name="chat.print" />
+                </template>
+                {{ printing ? '打印中…' : '打印' }}
+              </el-dropdown-item>
+              <el-dropdown-item command="pdf" divided :disabled="exporting">
+                <template #icon>
+                  <LayoutIcon name="menu.pdf" />
+                </template>
+                导出 PDF
+              </el-dropdown-item>
+              <el-dropdown-item command="docx" :disabled="exporting">
+                <template #icon>
+                  <LayoutIcon name="menu.word" />
+                </template>
+                导出 Word
+              </el-dropdown-item>
+              <el-dropdown-item command="txt" :disabled="exporting">
+                <template #icon>
+                  <LayoutIcon name="menu.txt" />
+                </template>
+                导出纯文本
+              </el-dropdown-item>
+              <el-dropdown-item command="markdown" :disabled="exporting">
+                <template #icon>
+                  <LayoutIcon name="menu.markdown" />
+                </template>
+                导出 Markdown
+              </el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
       </div>
     </header>
 
-    <el-scrollbar class="preview-scroll">
+    <header v-else class="editor-toolbar">
+      <div class="editor-heading">
+        <span class="editor-mark" aria-hidden="true">
+          <LayoutIcon name="chat.edit" />
+        </span>
+        <span class="editor-title">
+          <span class="editor-eyebrow">模型回复</span>
+          <strong>Markdown 临时编辑</strong>
+        </span>
+        <span class="editor-temp-notice" :class="{ 'is-dirty': draftDirty }">
+          <span class="editor-temp-dot" aria-hidden="true" />
+          {{ draftDirty ? '有临时修改 · 不写回对话' : '临时草稿 · 不写回对话' }}
+        </span>
+      </div>
+      <div class="preview-actions" role="toolbar" aria-label="Markdown 临时编辑操作">
+        <el-button class="preview-control" title="完成编辑并保留临时预览" @click="exitMarkdownEdit">
+          <LayoutIcon name="chat.back" class="control-icon" aria-hidden="true" />
+          <span class="control-label">完成编辑</span>
+        </el-button>
+        <el-button
+          class="preview-control"
+          :disabled="!payload || !draftDirty"
+          title="恢复为原回复内容"
+          @click="restoreDraft"
+        >
+          <LayoutIcon name="chat.restore" class="control-icon" aria-hidden="true" />
+          <span class="control-label">还原原文</span>
+        </el-button>
+        <el-button class="preview-control" :disabled="!payload" @click="copyContent">
+          <LayoutIcon
+            :name="copied ? 'chat.check' : 'chat.copy'"
+            class="control-icon"
+            aria-hidden="true"
+          />
+          <span class="control-label">{{ copied ? '已复制' : '复制 Markdown' }}</span>
+        </el-button>
+      </div>
+    </header>
+
+    <el-scrollbar v-if="!editingMode" class="preview-scroll">
       <main class="preview-stage">
         <article v-if="payload" class="preview-paper">
           <div class="preview-scale-viewport" :style="zoomViewportStyle">
             <div ref="zoomContentRef" class="preview-scale-content" :style="zoomContentStyle">
               <ChatMarkdown
+                v-if="currentContent.trim()"
                 ref="markdownRef"
-                :content="payload.content"
+                :content="currentContent"
                 :project-id="payload.projectId"
                 :conversation-id="payload.conversationId"
                 :complete="true"
@@ -498,6 +582,7 @@ onBeforeUnmount(() => {
                 :line-height="display.lineHeight"
                 large
               />
+              <div v-else class="preview-edited-empty">临时编辑内容为空</div>
             </div>
           </div>
         </article>
@@ -514,12 +599,80 @@ onBeforeUnmount(() => {
         </div>
       </main>
     </el-scrollbar>
+
+    <el-splitter
+      v-else-if="payload"
+      class="markdown-editor-workspace"
+      @resize-end="saveEditorSplit"
+    >
+      <el-splitter-panel :size="editorSplitSize" :min="320">
+        <section class="editor-pane">
+          <header class="editor-pane__header">
+            <span class="editor-pane__kicker">SOURCE</span>
+            <strong>Markdown 源码</strong>
+            <span class="editor-pane__meta">
+              {{ draftLineCount }} 行 · {{ draftCharCount }} 字符
+            </span>
+          </header>
+          <el-scrollbar ref="sourceScrollRef" class="editor-source-scroll">
+            <div class="editor-source-document">
+              <div class="editor-line-numbers" aria-hidden="true">
+                <span v-for="line in draftLineCount" :key="line">{{ line }}</span>
+              </div>
+              <div
+                ref="editorHostRef"
+                class="markdown-vditor"
+                role="textbox"
+                aria-multiline="true"
+                aria-label="Markdown 源码编辑器"
+              />
+            </div>
+          </el-scrollbar>
+          <footer class="editor-source-footer">
+            <span>Tab 插入缩进</span>
+            <span>预览实时更新 · 关闭窗口即丢弃草稿</span>
+          </footer>
+        </section>
+      </el-splitter-panel>
+
+      <el-splitter-panel :min="320">
+        <section class="editor-pane">
+          <header class="editor-pane__header">
+            <span class="editor-pane__kicker">PREVIEW</span>
+            <strong>渲染效果</strong>
+            <span class="editor-live-badge">
+              <span aria-hidden="true" />
+              实时
+            </span>
+          </header>
+          <el-scrollbar class="editor-preview-scroll">
+            <article class="editor-preview-paper">
+              <ChatMarkdown
+                v-if="markdownDraft.trim()"
+                :content="markdownDraft"
+                :project-id="payload.projectId"
+                :conversation-id="payload.conversationId"
+                :streaming="true"
+                :complete="false"
+                :font-size="display.fontSize"
+                :line-height="display.lineHeight"
+                large
+              />
+              <div v-else class="editor-preview-empty">
+                <strong>这里显示 Markdown 渲染效果</strong>
+                <span>在左侧输入内容后会立即更新</span>
+              </div>
+            </article>
+          </el-scrollbar>
+        </section>
+      </el-splitter-panel>
+    </el-splitter>
   </div>
 </template>
 
 <style lang="scss" scoped>
 .message-preview-window {
-  --preview-toolbar-height: 50px;
+  --preview-toolbar-height: 54px;
   display: flex;
   flex-direction: column;
   width: 100vw;
@@ -529,6 +682,367 @@ onBeforeUnmount(() => {
   background:
     radial-gradient(circle at 12% -8%, rgb(64 158 255 / 10%), transparent 30%),
     linear-gradient(180deg, #f5f7fa 0%, #f0f2f5 100%);
+
+  &.is-markdown-editor {
+    --preview-toolbar-height: 54px;
+    background: #eef1f5;
+  }
+}
+
+.editor-toolbar {
+  z-index: 2;
+  display: flex;
+  flex: none;
+  min-width: 0;
+  min-height: var(--preview-toolbar-height);
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 7px clamp(16px, 2vw, 24px);
+  border-bottom: 1px solid var(--el-border-color);
+  background: color-mix(in srgb, var(--el-bg-color) 97%, transparent);
+  box-shadow: 0 1px 5px rgb(31 35 41 / 5%);
+  backdrop-filter: blur(18px);
+}
+
+.editor-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.editor-mark {
+  display: grid;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid var(--el-color-primary-light-7);
+  border-radius: 8px;
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+
+  :deep(svg) {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+.editor-title {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+
+  .editor-eyebrow {
+    font-size: 10.5px;
+    line-height: 1.25;
+    letter-spacing: 0.04em;
+    color: var(--el-text-color-placeholder);
+  }
+
+  strong {
+    overflow: hidden;
+    font-size: 14px;
+    font-weight: 650;
+    line-height: 1.3;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--el-text-color-primary);
+  }
+}
+
+.editor-temp-notice {
+  display: inline-flex;
+  flex: none;
+  height: 24px;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+  padding: 0 9px;
+  border: 1px solid var(--el-color-warning-light-7);
+  border-radius: 999px;
+  color: var(--el-color-warning-dark-2);
+  background: var(--el-color-warning-light-9);
+  font-size: 11px;
+  line-height: 1;
+
+  &.is-dirty {
+    border-color: var(--el-color-warning-light-5);
+    background: var(--el-color-warning-light-8);
+  }
+
+  .editor-temp-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--el-color-warning);
+  }
+}
+
+.markdown-editor-workspace {
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  overflow: hidden;
+  background: #eef1f5;
+
+  :deep(.el-splitter-panel) {
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  :deep(.el-splitter-bar) {
+    flex: 0 0 12px;
+    background: transparent;
+  }
+
+  :deep(.el-splitter-bar__dragger-horizontal:before) {
+    width: 3px;
+    height: 56px;
+    border-radius: 999px;
+    background: var(--el-border-color-dark);
+    opacity: 0.6;
+  }
+
+  :deep(.el-splitter-bar__dragger-horizontal:hover:before) {
+    height: 72px;
+    background: var(--el-color-primary-light-3);
+    opacity: 1;
+  }
+}
+
+.editor-pane {
+  display: flex;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 11px;
+  background: var(--el-bg-color);
+  box-shadow: 0 2px 10px rgb(31 35 41 / 3%);
+}
+
+.editor-pane__header {
+  display: flex;
+  flex: none;
+  height: 44px;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px;
+  border: 0;
+  background: color-mix(in srgb, var(--el-bg-color) 86%, var(--el-fill-color-light));
+
+  strong {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--el-text-color-regular);
+  }
+}
+
+.editor-pane__kicker {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: 0.08em;
+  color: var(--el-color-primary);
+}
+
+.editor-pane__meta {
+  margin-left: auto;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--el-text-color-placeholder);
+}
+
+.editor-live-badge {
+  display: inline-flex;
+  height: 20px;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  color: var(--el-color-success-dark-2);
+  background: var(--el-color-success-light-9);
+  font-size: 10.5px;
+  line-height: 1;
+
+  > span {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--el-color-success);
+  }
+}
+
+.editor-source-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  background: #fbfcfe;
+
+  :deep(.el-scrollbar__wrap) {
+    overscroll-behavior: contain;
+  }
+
+  :deep(.el-scrollbar__view) {
+    min-width: max-content;
+    min-height: 100%;
+  }
+}
+
+.editor-source-document {
+  display: flex;
+  box-sizing: border-box;
+  min-width: 100%;
+  min-height: 100%;
+  align-items: stretch;
+}
+
+.editor-line-numbers {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  flex: none;
+  box-sizing: border-box;
+  width: 52px;
+  min-height: 100%;
+  padding: 18px 12px 42px 0;
+  color: var(--el-text-color-placeholder);
+  background: linear-gradient(90deg, #f6f8fb 0%, #f8fafc 78%, rgb(248 250 252 / 70%) 100%);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 11px;
+  line-height: 24px;
+  text-align: right;
+  user-select: none;
+
+  span {
+    display: block;
+    height: 24px;
+  }
+}
+
+.markdown-vditor {
+  flex: 1 0 auto;
+  box-sizing: border-box;
+  min-width: calc(100% - 52px);
+  min-height: 100%;
+
+  :deep(.vditor-toolbar),
+  :deep(.vditor-resize),
+  :deep(.vditor-panel) {
+    display: none !important;
+  }
+
+  :deep(.vditor-content) {
+    display: block;
+    height: auto !important;
+    min-height: 100%;
+    overflow: visible;
+  }
+
+  :deep(.vditor-sv) {
+    --editor-bottom: 0px;
+    display: block;
+    box-sizing: border-box;
+    flex: none;
+    width: max-content;
+    min-width: 100%;
+    height: auto !important;
+    min-height: 100%;
+    margin: 0;
+    padding: 18px 24px 42px 14px;
+    overflow: visible;
+    color: var(--el-text-color-primary);
+    background: #fbfcfe;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+    font-size: 13px;
+    line-height: 24px;
+    tab-size: 2;
+    white-space: pre;
+    word-break: normal;
+    overflow-wrap: normal;
+
+    .h1,
+    .h2,
+    .h3,
+    .h4,
+    .h5,
+    .h6 {
+      font-size: inherit;
+      line-height: inherit;
+    }
+  }
+}
+
+/* Vditor 会把 vditor 类加到挂载节点本身，必须用全局复合选择器覆盖。 */
+:global(.markdown-vditor.vditor) {
+  width: auto !important;
+  height: auto !important;
+  min-height: 100%;
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: 0 !important;
+  box-shadow: none !important;
+  background: transparent;
+}
+
+.editor-source-footer {
+  display: flex;
+  flex: none;
+  min-height: 34px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px;
+  color: var(--el-text-color-placeholder);
+  background: color-mix(in srgb, var(--el-bg-color) 88%, var(--el-fill-color-light));
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.editor-preview-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  background: #f5f6f8;
+}
+
+.editor-preview-paper {
+  box-sizing: border-box;
+  width: min(100%, 900px);
+  min-height: 100%;
+  margin: 0 auto;
+  padding: 34px clamp(28px, 3vw, 48px) 64px;
+  background: var(--el-bg-color);
+}
+
+.editor-preview-empty {
+  display: flex;
+  min-height: 260px;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--el-text-color-placeholder);
+  text-align: center;
+
+  strong {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--el-text-color-secondary);
+  }
+
+  span {
+    font-size: 11.5px;
+  }
 }
 
 .preview-toolbar {
@@ -540,20 +1054,10 @@ onBeforeUnmount(() => {
   gap: 12px;
   min-height: var(--preview-toolbar-height);
   padding: 7px clamp(16px, 2vw, 24px);
-  overflow-x: auto;
   border-bottom: 1px solid var(--el-border-color-lighter);
   background: color-mix(in srgb, var(--el-bg-color) 96%, transparent);
   box-shadow: 0 1px 4px rgb(31 35 41 / 4%);
   backdrop-filter: blur(18px);
-  scrollbar-width: none;
-
-  &::-webkit-scrollbar {
-    display: none;
-  }
-}
-
-.preview-toolbar__top {
-  display: contents;
 }
 
 .preview-heading {
@@ -575,7 +1079,7 @@ onBeforeUnmount(() => {
   color: var(--el-color-primary);
   background: transparent;
 
-  svg {
+  :deep(svg) {
     width: 17px;
     height: 17px;
   }
@@ -593,7 +1097,7 @@ onBeforeUnmount(() => {
 
   strong {
     overflow: hidden;
-    max-width: 180px;
+    max-width: min(34vw, 320px);
     font-size: 13px;
     font-weight: 600;
     line-height: 1.4;
@@ -603,12 +1107,37 @@ onBeforeUnmount(() => {
   }
 }
 
+.preview-dirty-badge {
+  display: inline-flex;
+  flex: none;
+  height: 24px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--el-color-warning-light-7);
+  border-radius: 999px;
+  color: var(--el-color-warning-dark-2);
+  background: var(--el-color-warning-light-9);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+
+  > span {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--el-color-warning);
+  }
+}
+
 .preview-actions {
   display: flex;
   flex: none;
   align-items: center;
+  justify-content: flex-end;
   order: 3;
-  gap: 6px;
+  gap: 4px;
+  min-width: 0;
   justify-self: end;
 
   :deep(.el-dropdown),
@@ -618,12 +1147,12 @@ onBeforeUnmount(() => {
 
   :deep(.el-button) {
     display: inline-flex;
-    height: 30px;
+    height: 32px;
     gap: 5px;
     align-items: center;
     justify-content: center;
-    padding: 0 9px;
-    border-radius: 6px;
+    padding: 0 10px;
+    border-radius: 7px;
     border-color: transparent;
     background-color: transparent;
     font-size: 12.5px;
@@ -633,11 +1162,11 @@ onBeforeUnmount(() => {
 
   :deep(.el-button > span) {
     display: inline-flex;
-    height: 14px;
+    height: 16px;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    line-height: 14px;
+    line-height: 16px;
     white-space: nowrap;
   }
 
@@ -647,50 +1176,56 @@ onBeforeUnmount(() => {
     background: var(--el-color-primary-light-9);
   }
 
-  :deep(.preview-download.el-button--primary) {
-    border-color: var(--el-color-primary);
-    color: var(--el-color-white);
-    background: var(--el-color-primary);
-  }
-
-  :deep(.preview-download.el-button--primary:hover) {
-    border-color: var(--el-color-primary-light-3);
-    color: var(--el-color-white);
-    background: var(--el-color-primary-light-3);
+  :deep(.preview-more.el-button) {
+    border-color: var(--el-border-color-lighter);
+    color: var(--el-text-color-secondary);
+    background: color-mix(in srgb, var(--el-bg-color) 80%, var(--el-fill-color-light));
   }
 }
 
+:deep(.chat-display-menu) {
+  display: inline-flex;
+  flex: none;
+}
+
 .control-icon {
-  display: block;
+  display: inline-flex;
   flex: none;
   width: 14px;
   height: 14px;
   align-self: center;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+
+  :deep(svg) {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
 }
 
 .control-caret {
-  display: block;
+  display: inline-flex;
   flex: none;
   width: 11px;
   height: 11px;
   margin-left: -1px;
   align-self: center;
   opacity: 0.7;
+
+  :deep(svg) {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
 }
 
 .control-label {
   display: inline-flex;
-  height: 14px;
+  height: 16px;
   align-items: center;
-  line-height: 14px;
-}
-
-.preview-download {
-  box-shadow: none;
-
-  &:hover {
-    box-shadow: none;
-  }
+  line-height: 16px;
 }
 
 .preview-formatbar {
@@ -700,7 +1235,6 @@ onBeforeUnmount(() => {
   order: 2;
   min-width: max-content;
   gap: 3px;
-  padding: 0;
   justify-self: center;
 
   > * {
@@ -710,11 +1244,10 @@ onBeforeUnmount(() => {
 
 .format-stepper {
   display: inline-flex;
-  height: 28px;
+  height: 30px;
   align-items: center;
   overflow: hidden;
-  border: 0;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
 
   output {
@@ -723,10 +1256,10 @@ onBeforeUnmount(() => {
     height: 100%;
     align-items: center;
     justify-content: center;
+    color: var(--el-text-color-primary);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
     line-height: 14px;
-    color: var(--el-text-color-primary);
   }
 }
 
@@ -735,32 +1268,35 @@ onBeforeUnmount(() => {
   height: 100%;
   align-items: center;
   padding: 0 5px;
+  color: var(--el-text-color-secondary);
   font-size: 11px;
   line-height: 14px;
-  color: var(--el-text-color-secondary);
-  background: transparent;
 }
 
 .format-step {
   display: grid;
-  width: 22px;
+  width: 24px;
   height: 100%;
   padding: 0;
   place-items: center;
   border: 0;
   color: var(--el-text-color-secondary);
   background: transparent;
-  font: inherit;
-  font-size: 14px;
-  line-height: 1;
   cursor: pointer;
   transition:
     color 0.15s,
     background-color 0.15s;
 
-  &:hover:not(:disabled) {
+  .control-icon {
+    width: 12px;
+    height: 12px;
+  }
+
+  &:hover:not(:disabled),
+  &:focus-visible {
     color: var(--el-color-primary);
     background: var(--el-color-primary-light-9);
+    outline: none;
   }
 
   &:disabled {
@@ -771,15 +1307,16 @@ onBeforeUnmount(() => {
 
 .format-select-button {
   display: inline-flex;
-  height: 28px;
+  height: 32px;
   align-items: center;
   gap: 5px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 5px;
-  color: var(--el-text-color-regular);
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--el-text-color-secondary);
   background: transparent;
-  font-size: 11.5px;
+  font: inherit;
+  font-size: 12.5px;
   line-height: 14px;
   white-space: nowrap;
   cursor: pointer;
@@ -791,6 +1328,7 @@ onBeforeUnmount(() => {
   &:hover,
   &:focus-visible,
   &.is-active {
+    border-color: var(--el-color-primary-light-5);
     color: var(--el-color-primary);
     background: var(--el-color-primary-light-9);
   }
@@ -825,15 +1363,24 @@ onBeforeUnmount(() => {
   will-change: transform;
 }
 
+.preview-edited-empty {
+  display: flex;
+  min-height: 180px;
+  align-items: center;
+  justify-content: center;
+  color: var(--el-text-color-placeholder);
+  font-size: 13px;
+}
+
 .preview-paper {
   box-sizing: border-box;
   width: 100%;
   max-width: none;
   min-height: calc(100vh - var(--preview-toolbar-height) - 64px);
   margin: 0;
-  padding: clamp(30px, 3.4vw, 52px) clamp(28px, 4.2vw, 64px) 72px;
+  padding: clamp(30px, 3.4vw, 50px) clamp(28px, 4vw, 58px) 72px;
   border: 1px solid color-mix(in srgb, var(--el-border-color) 38%, transparent);
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--el-bg-color);
   box-shadow:
     0 1px 0 rgb(255 255 255 / 70%),
@@ -843,10 +1390,12 @@ onBeforeUnmount(() => {
 .preview-loading {
   box-sizing: border-box;
   width: 100%;
+  max-width: none;
   min-height: calc(100vh - var(--preview-toolbar-height) - 64px);
+  margin: 0;
   padding: 48px clamp(28px, 4.2vw, 64px);
   border: 1px solid var(--el-border-color-lighter);
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--el-bg-color);
 }
 
@@ -894,10 +1443,12 @@ onBeforeUnmount(() => {
   flex-direction: column;
   box-sizing: border-box;
   width: 100%;
+  max-width: none;
+  margin: 0;
   min-height: 52vh;
   padding: 48px 24px;
   border: 1px dashed var(--el-border-color);
-  border-radius: 18px;
+  border-radius: 16px;
   text-align: center;
   background: color-mix(in srgb, var(--el-bg-color) 84%, transparent);
 
@@ -940,7 +1491,56 @@ onBeforeUnmount(() => {
 
 @media (max-width: 900px) {
   .preview-title strong {
-    max-width: 130px;
+    max-width: 220px;
+  }
+
+  .preview-toolbar {
+    flex-wrap: wrap;
+    gap: 7px 10px;
+  }
+
+  .preview-heading {
+    flex: 1 1 100%;
+  }
+
+  .preview-formatbar {
+    flex: 1 1 auto;
+    max-width: 100%;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .preview-actions {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+  }
+
+  .editor-toolbar {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+
+  .editor-heading {
+    flex: 1 1 auto;
+  }
+
+  .editor-temp-notice {
+    display: none;
+  }
+
+  .markdown-editor-workspace {
+    padding: 10px;
+  }
+
+  .editor-preview-paper {
+    padding-right: 28px;
+    padding-left: 28px;
   }
 
   .preview-stage {
@@ -949,8 +1549,14 @@ onBeforeUnmount(() => {
 
   .preview-paper,
   .preview-loading {
+    min-height: calc(100vh - 132px);
     padding-right: 30px;
     padding-left: 30px;
+    border-radius: 14px;
+  }
+
+  .preview-empty {
+    min-height: calc(52vh - 50px);
     border-radius: 14px;
   }
 }
@@ -960,8 +1566,31 @@ onBeforeUnmount(() => {
     padding: 7px 12px;
   }
 
+  .editor-toolbar {
+    padding: 7px 12px;
+  }
+
+  .editor-mark {
+    width: 29px;
+    height: 29px;
+  }
+
+  .markdown-editor-workspace {
+    padding: 8px;
+  }
+
+  .editor-pane {
+    border-radius: 9px;
+  }
+
+  .editor-source-footer {
+    span:first-child {
+      display: none;
+    }
+  }
+
   .preview-title strong {
-    max-width: 90px;
+    max-width: 180px;
   }
 
   .preview-mark {

@@ -69,4 +69,13 @@ public class BIController extends PermitControllerBase {
         return ApiUtil.echoResult(biService.jobCancel(content, jobId));
     }
 
+    @PostMapping("/job/log")
+    public String jobLogAction(@RequestBody Map<?, ?> param) {
+        JsonNode content = DPUtil.toJSON(param.get("content"));
+        String jobId = DPUtil.parseString(param.get("jobId"));
+        String logType = DPUtil.parseString(param.get("logType"));
+        Integer byteLength = DPUtil.parseInt(param.get("byteLength"));
+        return ApiUtil.echoResult(biService.jobLog(content, jobId, logType, byteLength));
+    }
+
 }

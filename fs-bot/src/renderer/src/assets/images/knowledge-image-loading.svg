@@ -5,4 +5,7 @@
     <path d="M138 106l14-16 10 11 8-7 12 12" />
     <circle cx="176" cy="84" r="4" />
   </g>
+  <text x="160" y="132" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13" fill="#909399">
+    图片加载中
+  </text>
 </svg>

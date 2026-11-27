@@ -7,7 +7,12 @@ vi.mock('dompurify', () => ({
   }
 }))
 
-import { localImagePaths, resolveMarkdownImages } from './Markdown'
+import {
+  localImagePaths,
+  markdownImageRefs,
+  markdownImageSources,
+  resolveMarkdownImages
+} from './Markdown'
 
 describe('local Markdown images', () => {
   it('keeps Windows backslashes that Markdown would otherwise treat as escapes', () => {
@@ -49,5 +54,36 @@ describe('local Markdown images', () => {
         knowledgeImage: (id) => `https://example.test/${id}?a=1&b=2`
       })
     ).toBe('![图](https://example.test/image_1?a=1&b=2 "标题")')
+  })
+
+  it('uses a loading placeholder while preserving ordered image sources', () => {
+    const source = '![外链](https://example.test/a.png) ![库图](kb:image_1)'
+    expect(
+      resolveMarkdownImages(source, {
+        placeholderImage: 'https://assets.test/loading.svg'
+      })
+    ).toBe('![外链](https://assets.test/loading.svg) ![库图](https://assets.test/loading.svg)')
+    expect(
+      markdownImageSources(source, {
+        knowledgeImage: (id) => `https://example.test/${id}`
+      })
+    ).toEqual(['https://example.test/a.png', 'https://example.test/image_1'])
+  })
+
+  it('gives each rendered image its original path, knowledge id and display name', () => {
+    const path = String.raw`C:\Users\Lenovo\my screenshots\结果.png`
+    const refs = markdownImageRefs(
+      `![本机结果](<${path}>) ![知识库图](kb:image_1) ![网页图](https://example.test/a.png)`
+    )
+    expect(refs).toEqual([
+      { href: path, name: '本机结果', localPath: path, knowledgeId: '' },
+      { href: 'kb:image_1', name: '知识库图', localPath: '', knowledgeId: 'image_1' },
+      {
+        href: 'https://example.test/a.png',
+        name: '网页图',
+        localPath: '',
+        knowledgeId: ''
+      }
+    ])
   })
 })

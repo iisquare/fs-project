@@ -20,6 +20,7 @@ dependencies {
     implementation group: 'org.apache.poi', name: 'poi-ooxml', version: '5.4.0'
 
     implementation group: 'org.postgresql', name: 'postgresql', version: postgresqlVersion
+    implementation group: 'com.dameng', name: 'DmJdbcDriver18', version: damengVersion
 }
 
 test {

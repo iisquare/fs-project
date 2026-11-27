@@ -145,7 +145,7 @@ const { feeding, submit: handleFeedback } = useChatFeedback('该消息不支持�
       <form-search-item label="创建人" prop="createdUid">
         <form-select v-model="filters.createdUid" clearable filterable :callback="UserApi.list" placeholder="请选择创建人" />
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

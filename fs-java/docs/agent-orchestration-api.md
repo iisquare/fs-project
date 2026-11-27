@@ -77,6 +77,17 @@ Accept: text/event-stream
 - 传入有效 `x-auth-token`：使用会话用户作为最终生效用户。
 - 已传 `x-auth-token` 但会话无效：请求被拒绝，不会回退到 API Key 所属用户。
 
+### 2.5 MCP 工具直接调用
+
+内置 MCP 工具 `webSearch`、`webFetch`、`multimodalAnalyze` 使用同一套 Agent API Key 和用户代理口径。
+MCP 客户端的 `tools/call` 请求可以携带：
+
+- `x-api-key`：Agent API Key；未携带时兼容原有的登录会话直调方式。
+- `x-auth-token`：可选会员会话；与有效 API Key 同时传入时，以会话用户为最终生效用户。
+- `x-trace-id`：可选调用链标识；未传或格式无效时由 agent 生成，并透传给 LM 用量记录。
+
+携带 API Key 但密钥无效、禁用或过期时直接拒绝，不会回退到其他认证方式。
+
 ## 3. 接口列表
 
 | 方法 | 路径 | 说明 |

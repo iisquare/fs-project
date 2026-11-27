@@ -19,7 +19,13 @@ import {
   render as renderVNode,
   watch
 } from 'vue'
-import { knowledgeImageIds, localImagePaths, resolveMarkdownImages } from '@renderer/core/Markdown'
+import {
+  knowledgeImageIds,
+  localImagePaths,
+  markdownImageRefs,
+  markdownImageSources,
+  resolveMarkdownImages
+} from '@renderer/core/Markdown'
 import {
   diagramSource,
   loadVditorScript,
@@ -34,8 +40,12 @@ import {
 import KnowledgeImageUtil from '@renderer/utils/KnowledgeImageUtil'
 import LocalImageUtil from '@renderer/utils/LocalImageUtil'
 import FileActionUtil from '@renderer/utils/FileActionUtil'
+import type { FileContextMenuHandle, FileContextTarget } from '@renderer/core/FileContext'
+import { imageTitle } from '@renderer/core/ImageTitle'
+import { localPathAt, localPathsInText } from '@renderer/core/LocalPath'
 import { renderedMessageHtml } from '@renderer/utils/MessageExportUtil'
 import { useChatViewStore } from '@renderer/stores/chatView'
+import FileContextMenu from './FileContextMenu.vue'
 import loadingImage from '@renderer/assets/images/knowledge-image-loading.svg?url'
 import fallbackImage from '@renderer/assets/images/knowledge-image-fallback.svg?url'
 
@@ -109,13 +119,48 @@ function localImageUrl(path: string): string {
   return path in localUrls.value ? localUrls.value[path] || fallbackImage : loadingImage
 }
 
-/** 先完成图片地址替换，再交给 Vditor；渲染期间新增的图片会被下一轮刷新补上 */
+/** 所有图片先交给 Vditor 渲染成占位图，实际地址在 DOM 挂载后逐张预加载 */
 const source = computed(() =>
   resolveMarkdownImages(props.content, {
+    placeholderImage: loadingImage
+  })
+)
+
+/** 与 Markdown 图片节点一一对应的实际展示地址，空串表示无权访问或解析失败 */
+const imageSources = computed(() =>
+  markdownImageSources(props.content, {
     knowledgeImage: imageUrl,
     localImage: localImageUrl
   })
 )
+const imageRefs = computed(() => markdownImageRefs(props.content))
+
+function isImagePlaceholder(source: string): boolean {
+  return source === loadingImage || source.endsWith(loadingImage)
+}
+
+/**
+ * Vditor 最终生成的 HTML 里先只保留占位图，同时把图片序号写进节点。
+ * 这样既不会让真实地址提前进入浏览器，也不依赖给占位资源附加安全的 URL 后缀。
+ */
+function prepareImageHtml(html: string): string {
+  const template = document.createElement('template')
+  template.innerHTML = prepareVditorHtml(html)
+  let markdownIndex = 0
+  template.content.querySelectorAll<HTMLImageElement>('img').forEach((image) => {
+    const actualSource = image.getAttribute('src') ?? ''
+    image.dataset.imageName = image.alt.trim()
+    // Vditor 可能把尚未加载的图片先输出成 src=""，这类节点仍然是正文里的 Markdown 图片。
+    if (!actualSource || isImagePlaceholder(actualSource)) {
+      image.dataset.imageIndex = String(markdownIndex++)
+    } else {
+      image.dataset.imageIndex = '-1'
+      image.dataset.imageSource = actualSource
+    }
+    image.setAttribute('src', loadingImage)
+  })
+  return template.innerHTML
+}
 
 function pendingIds(text: string): string[] {
   return knowledgeImageIds(text).filter((id) => !(id in urls.value))
@@ -190,6 +235,7 @@ watch(
 const rootRef = ref<HTMLDivElement>()
 const renderRef = ref<HTMLDivElement>()
 const preview = ref<{ list: string[]; index: number } | null>(null)
+const fileContextMenuRef = ref<FileContextMenuHandle | null>(null)
 
 /** 流式输出时合并高频更新；最终一次内容不会丢，末尾再补一轮渲染 */
 const RENDER_WINDOW = 90
@@ -201,6 +247,204 @@ const tableScrollers: HTMLElement[] = []
 const codeScrollers: HTMLElement[] = []
 let codeNumberResizeObserver: ResizeObserver | null = null
 let codeNumberSyncFrame = 0
+let imageSyncFrame = 0
+let imageLoadSequence = 0
+interface ImageLoadTask {
+  promise: Promise<void>
+  finish: () => void
+}
+const imageLoadTasks = new WeakMap<HTMLImageElement, ImageLoadTask>()
+const pendingImageTasks = new Set<ImageLoadTask>()
+
+function beginImageLoadTask(image: HTMLImageElement): ImageLoadTask {
+  imageLoadTasks.get(image)?.finish()
+  let resolveTask!: () => void
+  const promise = new Promise<void>((resolve) => {
+    resolveTask = resolve
+  })
+  let settled = false
+  const task: ImageLoadTask = {
+    promise,
+    finish: () => {
+      if (settled) return
+      settled = true
+      pendingImageTasks.delete(task)
+      if (imageLoadTasks.get(image) === task) imageLoadTasks.delete(image)
+      resolveTask()
+    }
+  }
+  imageLoadTasks.set(image, task)
+  pendingImageTasks.add(task)
+  return task
+}
+
+function disposeImageTasks(): void {
+  for (const task of Array.from(pendingImageTasks)) task.finish()
+  pendingImageTasks.clear()
+}
+
+interface ImageFrame {
+  frame: HTMLSpanElement
+  placeholder: HTMLImageElement
+}
+const imageFrames = new WeakMap<HTMLImageElement, ImageFrame>()
+
+function imageFrame(image: HTMLImageElement): ImageFrame {
+  const existing = imageFrames.get(image)
+  if (existing) return existing
+  const frame = document.createElement('span')
+  frame.className = 'chat-image-frame'
+  const placeholder = document.createElement('img')
+  placeholder.className = 'chat-image-placeholder'
+  placeholder.src = loadingImage
+  placeholder.alt = ''
+  placeholder.setAttribute('aria-hidden', 'true')
+  image.parentNode?.insertBefore(frame, image)
+  frame.append(placeholder, image)
+  image.classList.add('chat-image-real')
+  const value = { frame, placeholder }
+  imageFrames.set(image, value)
+  return value
+}
+
+function imageDisplayName(image: HTMLImageElement): string {
+  const described = image.dataset.imageName?.trim() || image.alt.trim()
+  if (described) return described
+  const index = Number(image.dataset.imageIndex)
+  if (index >= 0) {
+    const ref = imageRefs.value[index]
+    if (ref?.name) return ref.name
+    if (ref?.localPath) return pathName(ref.localPath)
+  }
+  const source = image.dataset.imageSource || image.currentSrc || image.src
+  const sourceName = pathName(source.split(/[?#]/)[0] || '')
+  return sourceName || '图片'
+}
+
+function applyImageTitle(image: HTMLImageElement, placeholder: HTMLImageElement, error = ''): void {
+  const name = imageDisplayName(image)
+  const title = imageTitle(name, error)
+  image.title = title
+  placeholder.title = title
+}
+
+function markImageUnavailable(image: HTMLImageElement, error: string): void {
+  const { frame, placeholder } = imageFrame(image)
+  if (!placeholder.isConnected) frame.prepend(placeholder)
+  frame.dataset.imageState = 'error'
+  image.dataset.imageState = 'error'
+  image.removeAttribute('src')
+  image.removeAttribute('aria-busy')
+  image.setAttribute('aria-hidden', 'true')
+  placeholder.src = fallbackImage
+  applyImageTitle(image, placeholder, error)
+}
+
+/**
+ * 每张正文图片都先显示占位层，真实 img 在隐藏状态下完成加载。
+ * 只有加载成功后才移除占位层；失败、无权限或地址缺失始终停在默认图。
+ */
+function syncImageElement(image: HTMLImageElement, desired: string | undefined): void {
+  const task = beginImageLoadTask(image)
+  const token = String(++imageLoadSequence)
+  const { frame, placeholder } = imageFrame(image)
+  if (!placeholder.isConnected) frame.prepend(placeholder)
+  image.dataset.imageToken = token
+  image.dataset.imageState = 'loading'
+  frame.dataset.imageState = 'loading'
+  placeholder.src = loadingImage
+  image.setAttribute('aria-busy', 'true')
+  image.setAttribute('aria-hidden', 'true')
+  const displayName = imageDisplayName(image)
+  if (!image.alt) image.alt = displayName
+  image.dataset.imageName = displayName
+  applyImageTitle(image, placeholder)
+
+  if (!desired || desired === fallbackImage) {
+    markImageUnavailable(image, '图片不可用或没有访问权限')
+    task.finish()
+    return
+  }
+  if (desired === loadingImage) return
+
+  const loaded = () => {
+    if (image.isConnected && image.dataset.imageToken === token) {
+      frame.dataset.imageState = 'ready'
+      image.dataset.imageState = 'ready'
+      placeholder.remove()
+      image.removeAttribute('aria-busy')
+      image.removeAttribute('aria-hidden')
+      applyImageTitle(image, placeholder)
+    }
+    task.finish()
+  }
+  const failed = () => {
+    if (image.isConnected && image.dataset.imageToken === token) {
+      markImageUnavailable(image, '图片加载失败')
+    }
+    task.finish()
+  }
+  image.addEventListener('load', loaded, { once: true })
+  image.addEventListener('error', failed, { once: true })
+  image.src = desired
+  if (image.complete) {
+    queueMicrotask(() => {
+      if (image.naturalWidth > 0) loaded()
+      else failed()
+    })
+  }
+}
+
+function syncImages(root: HTMLElement | null = renderRef.value ?? null): void {
+  if (!root) return
+  const images = Array.from(
+    root.querySelectorAll<HTMLImageElement>('.chat-markdown-text img:not(.chat-image-placeholder)')
+  )
+  let placeholderIndex = 0
+  images.forEach((image) => {
+    const initialSource = image.getAttribute('src') ?? ''
+    if (!('imageIndex' in image.dataset)) {
+      if (isImagePlaceholder(initialSource)) {
+        image.dataset.imageIndex = String(placeholderIndex++)
+      } else {
+        // 非 Markdown 生成的 img（例如正文中的原始 HTML）按自身 src 处理。
+        image.dataset.imageIndex = '-1'
+        image.dataset.imageSource = initialSource
+      }
+    }
+
+    const index = Number(image.dataset.imageIndex)
+    const desired = index >= 0 ? imageSources.value[index] : image.dataset.imageSource
+    syncImageElement(image, desired)
+  })
+}
+
+function scheduleImageSync(): void {
+  if (imageSyncFrame) return
+  imageSyncFrame = requestAnimationFrame(() => {
+    imageSyncFrame = 0
+    syncImages()
+  })
+}
+
+async function waitForImageHydration(
+  root: HTMLElement | null = renderRef.value ?? null,
+  timeout = 8000
+): Promise<void> {
+  if (!root) return
+  const started = performance.now()
+  while (performance.now() - started < timeout) {
+    const tasks = Array.from(root.querySelectorAll<HTMLImageElement>('img'))
+      .map((image) => imageLoadTasks.get(image))
+      .filter((task): task is ImageLoadTask => Boolean(task))
+    if (!tasks.length) return
+    const remaining = Math.max(0, timeout - (performance.now() - started))
+    await Promise.race([
+      Promise.all(tasks.map((task) => task.promise)),
+      new Promise<void>((resolve) => window.setTimeout(resolve, remaining))
+    ])
+  }
+}
 
 function scheduleRender(): void {
   if (renderTimer) return
@@ -211,6 +455,7 @@ function scheduleRender(): void {
 }
 
 watch([source, () => Boolean(props.streaming), () => Boolean(props.complete)], scheduleRender)
+watch(imageSources, scheduleImageSync, { flush: 'post' })
 watch(() => chatView.codeMode, scheduleCodeNumberSync, { flush: 'post' })
 
 let mermaidReady: Promise<MermaidRuntime> | null = null
@@ -597,6 +842,47 @@ function observeCodeLineNumbers(root: HTMLElement): void {
     .forEach((content) => codeNumberResizeObserver?.observe(content))
 }
 
+/**
+ * 正文里的绝对路径默认是普通文本。这里只包一层轻量 span，给鼠标悬停与键盘聚焦提供
+ * 可样式化的落点，不改 Markdown 文本本身；链接、代码块与图片由各自原有逻辑处理。
+ */
+function mountLocalPaths(root: HTMLElement): void {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const nodes: Text[] = []
+  let current = walker.nextNode()
+  while (current) {
+    const parent = current.parentElement
+    if (parent && !parent.closest('a, pre, script, style, .chat-image-frame')) {
+      nodes.push(current as Text)
+    }
+    current = walker.nextNode()
+  }
+  nodes.forEach((node) => {
+    const matches = localPathsInText(node.data)
+    if (!matches.length) return
+    const fragment = document.createDocumentFragment()
+    let cursor = 0
+    matches.forEach((match) => {
+      if (match.start > cursor) {
+        fragment.append(document.createTextNode(node.data.slice(cursor, match.start)))
+      }
+      const link = document.createElement('span')
+      link.className = 'chat-local-path'
+      link.dataset.chatPath = match.path
+      link.setAttribute('role', 'link')
+      link.tabIndex = 0
+      link.title = '打开文件；右键查看更多操作'
+      link.textContent = node.data.slice(match.start, match.end)
+      fragment.append(link)
+      cursor = match.end
+    })
+    if (cursor < node.data.length) {
+      fragment.append(document.createTextNode(node.data.slice(cursor)))
+    }
+    node.replaceWith(fragment)
+  })
+}
+
 function disposeCodeLineNumbers(): void {
   codeNumberResizeObserver?.disconnect()
   codeNumberResizeObserver = null
@@ -609,12 +895,14 @@ function disposeCodeLineNumbers(): void {
 async function renderNow(): Promise<void> {
   const host = renderRef.value
   if (!host || disposed) return
+  fileContextMenuRef.value?.close()
   const sequence = ++renderSequence
   removeMermaidErrorArtifacts()
   disposeCharts()
   disposeTableScrollers()
   disposeCodeScrollers()
   disposeCodeLineNumbers()
+  disposeImageTasks()
   const next = document.createElement('div')
   next.className = 'chat-markdown-text'
   host.replaceChildren(next)
@@ -629,10 +917,12 @@ async function renderNow(): Promise<void> {
         lineNumber: true,
         style: 'github'
       },
-      transform: prepareVditorHtml,
+      transform: prepareImageHtml,
       after: () => removeInlineEventHandlers(next)
     })
     if (sequence !== renderSequence || disposed) return
+    syncImages(next)
+    mountLocalPaths(next)
     mountTableScrollers(next)
     mountCodeScrollers(next)
     observeCodeLineNumbers(next)
@@ -655,6 +945,8 @@ onBeforeUnmount(() => {
   removeMermaidErrorArtifacts()
   if (resolveTimer) clearTimeout(resolveTimer)
   if (renderTimer) clearTimeout(renderTimer)
+  if (imageSyncFrame) cancelAnimationFrame(imageSyncFrame)
+  disposeImageTasks()
   disposeCharts()
   disposeTableScrollers()
   disposeCodeScrollers()
@@ -662,7 +954,7 @@ onBeforeUnmount(() => {
 })
 
 /** 给预览窗口导出用：先确保当前 Markdown 已渲染，再生成自包含的快照。 */
-async function ensureRenderedRoot(): Promise<HTMLElement> {
+async function ensureRenderedRoot(waitForImages = false): Promise<HTMLElement> {
   if (renderTimer) {
     window.clearTimeout(renderTimer)
     renderTimer = null
@@ -675,13 +967,14 @@ async function ensureRenderedRoot(): Promise<HTMLElement> {
   }
   await renderNow()
   await nextTick()
+  if (waitForImages) await waitForImageHydration()
   const root = renderRef.value?.querySelector<HTMLElement>('.chat-markdown-text')
   if (!root) throw new Error('回复尚未渲染完成')
   return root
 }
 
 async function buildExportHtml(): Promise<string> {
-  return renderedMessageHtml(await ensureRenderedRoot())
+  return renderedMessageHtml(await ensureRenderedRoot(true))
 }
 
 /** TXT 导出使用当前渲染结果，保留段落、列表、代码和表格的可读换行。 */
@@ -696,7 +989,7 @@ function openPreview(event: MouseEvent): void {
   const image = (event.target as Element | null)?.closest?.('img')
   if (!image || !rootRef.value) return
   const images = Array.from(rootRef.value.querySelectorAll('img')).filter(
-    (item) => ![loadingImage, fallbackImage].includes(item.getAttribute('src') ?? '')
+    (item) => item.dataset.imageState === 'ready'
   )
   const index = images.indexOf(image as HTMLImageElement)
   if (index < 0) return
@@ -708,6 +1001,15 @@ function openPreview(event: MouseEvent): void {
 
 function onClick(event: MouseEvent): void {
   if (onCodeCopy(event)) return
+  const localPathElement = (event.target as Element | null)?.closest?.<HTMLElement>(
+    '[data-chat-path]'
+  )
+  const localPathValue = localPathElement?.dataset.chatPath ?? ''
+  if (localPathValue) {
+    event.preventDefault()
+    void FileActionUtil.open(String(props.projectId ?? ''), localPathValue)
+    return
+  }
   const anchor = (event.target as Element | null)?.closest?.('a')
   if (anchor) {
     const href = anchor.getAttribute('href') ?? ''
@@ -724,6 +1026,120 @@ function onClick(event: MouseEvent): void {
     }
   }
   openPreview(event)
+}
+
+/** 键盘聚焦路径后按 Enter / 空格，与鼠标左键打开保持一致 */
+function onKeydown(event: KeyboardEvent): void {
+  const element = (event.target as Element | null)?.closest?.<HTMLElement>('[data-chat-path]')
+  const path = element?.dataset.chatPath ?? ''
+  if (!path || ('Enter' !== event.key && ' ' !== event.key)) return
+  event.preventDefault()
+  void FileActionUtil.open(String(props.projectId ?? ''), path)
+}
+
+/** 图片容器失败态会盖一张占位图，右键落点要映射回下面记录图片序号的真实 img */
+function contextImage(target: Element | null): HTMLImageElement | null {
+  const image = target?.closest?.('img') as HTMLImageElement | null
+  if (!image) return null
+  if (!image.classList.contains('chat-image-placeholder')) return image
+  return (
+    image.closest('.chat-image-frame')?.querySelector<HTMLImageElement>('.chat-image-real') ?? null
+  )
+}
+
+/** 图片右键目标：本机图片复用文件动作；知识库与网页图片使用实际展示地址打开或复制 */
+function imageContextTarget(image: HTMLImageElement): FileContextTarget | null {
+  const index = Number(image.dataset.imageIndex)
+  if (index >= 0) {
+    const ref = imageRefs.value[index]
+    if (!ref) return null
+    if (ref.localPath) {
+      return {
+        kind: 'local',
+        name: ref.name || pathName(ref.localPath),
+        path: ref.localPath,
+        image: true
+      }
+    }
+    const url = ref.knowledgeId ? (urls.value[ref.knowledgeId] ?? '') : ref.href
+    if (!/^https?:/i.test(url)) return null
+    return {
+      kind: 'remote',
+      name: ref.name || pathName(url.split(/[?#]/)[0] || url) || '图片',
+      url
+    }
+  }
+
+  const source = image.dataset.imageSource || image.currentSrc || image.src
+  if (!/^https?:/i.test(source)) return null
+  return {
+    kind: 'remote',
+    name: imageDisplayName(image),
+    url: source
+  }
+}
+
+/** 链接末段做菜单标题；真实路径仍完整保留在 target.path 中 */
+function pathName(path: string): string {
+  const trimmed = String(path ?? '').replace(/[\\/]+$/, '')
+  return trimmed.split(/[\\/]/).pop() || path
+}
+
+/** 右键坐标所在的文本节点与字符位置：用于识别没有包装成链接的普通路径文本 */
+function textPointAt(x: number, y: number): { text: string; offset: number } | null {
+  const caretDocument = document as Document & {
+    caretRangeFromPoint?: (x: number, y: number) => Range | null
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null
+  }
+  const range = caretDocument.caretRangeFromPoint?.(x, y)
+  if (range?.startContainer.nodeType === Node.TEXT_NODE) {
+    return {
+      text: range.startContainer.textContent ?? '',
+      offset: range.startOffset
+    }
+  }
+  const position = caretDocument.caretPositionFromPoint?.(x, y)
+  if (position?.offsetNode.nodeType === Node.TEXT_NODE) {
+    return {
+      text: position.offsetNode.textContent ?? '',
+      offset: position.offset
+    }
+  }
+  return null
+}
+
+/**
+ * 正文里的链接随 Vditor 重绘，不给每个 anchor 单独绑事件，统一在根节点代理右键。
+ * Markdown 链接与正文里直接显示的绝对路径都给出文件动作；http(s) / mailto 等外部
+ * 链接给出浏览器打开与复制链接。
+ */
+function onContextMenu(event: MouseEvent): void {
+  const image = contextImage(event.target as Element | null)
+  if (image) {
+    const target = imageContextTarget(image)
+    if (target) {
+      fileContextMenuRef.value?.open(event, target, String(props.projectId ?? ''))
+      return
+    }
+  }
+  const anchor = (event.target as Element | null)?.closest?.('a')
+  const pathElement = (event.target as Element | null)?.closest?.<HTMLElement>('[data-chat-path]')
+  const href = anchor?.getAttribute('href') ?? ''
+  const point = anchor || pathElement ? null : textPointAt(event.clientX, event.clientY)
+  const path =
+    pathElement?.dataset.chatPath ||
+    (anchor
+      ? href && !href.startsWith('#')
+        ? FileActionUtil.localPath(href)
+        : ''
+      : point
+        ? localPathAt(point.text, point.offset)
+        : '')
+  if (!path && (!anchor || !href || href.startsWith('#'))) return
+  const target: FileContextTarget = path
+    ? { kind: 'local', name: pathName(path), path }
+    : { kind: 'remote', name: anchor?.textContent?.trim() || href, url: href }
+  fileContextMenuRef.value?.open(event, target, String(props.projectId ?? ''))
 }
 
 function onCodeCopy(event: MouseEvent): boolean {
@@ -768,12 +1184,6 @@ function onCodeCopy(event: MouseEvent): boolean {
     .catch(() => {})
   return true
 }
-
-function fallbackImageOnError(event: Event): void {
-  const image = event.target as HTMLImageElement
-  if (!image || 'IMG' !== image.tagName || fallbackImage === image.getAttribute('src')) return
-  image.src = fallbackImage
-}
 </script>
 
 <template>
@@ -787,9 +1197,11 @@ function fallbackImageOnError(event: Event): void {
     }"
     :style="typographyStyle"
     @click="onClick"
-    @error.capture="fallbackImageOnError"
+    @contextmenu="onContextMenu"
+    @keydown="onKeydown"
   >
     <div ref="renderRef" class="chat-markdown-render" />
+    <FileContextMenu ref="fileContextMenuRef" />
     <el-image-viewer
       v-if="preview"
       :url-list="preview.list"
@@ -807,8 +1219,8 @@ function fallbackImageOnError(event: Event): void {
   width: 100%;
   height: auto;
   min-width: 0;
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: var(--chat-bubble-font-size, 13px);
+  line-height: var(--chat-bubble-line-height, 1.7);
   word-break: break-word;
   color: var(--el-text-color-primary);
 
@@ -824,8 +1236,8 @@ function fallbackImageOnError(event: Event): void {
 
   :deep(.chat-markdown-text) {
     overflow: visible;
-    font-size: 13px;
-    line-height: 1.7;
+    font-size: var(--chat-bubble-font-size, 13px);
+    line-height: var(--chat-bubble-line-height, 1.7);
 
     > :first-child {
       margin-top: 0 !important;
@@ -851,18 +1263,18 @@ function fallbackImageOnError(event: Event): void {
     }
 
     h1 {
-      font-size: 16px;
+      font-size: 1.23em;
     }
 
     h2 {
-      font-size: 15px;
+      font-size: 1.15em;
     }
 
     h3,
     h4,
     h5,
     h6 {
-      font-size: 14px;
+      font-size: 1.08em;
     }
 
     ul,
@@ -891,6 +1303,23 @@ function fallbackImageOnError(event: Event): void {
       }
     }
 
+    .chat-local-path {
+      border-radius: 3px;
+      transition:
+        color 0.15s ease,
+        background-color 0.15s ease;
+
+      &:hover,
+      &:focus-visible {
+        outline: none;
+        cursor: pointer;
+        color: var(--el-color-primary-dark-2);
+        background: var(--el-color-primary-light-9);
+        text-decoration: underline solid currentColor;
+        text-underline-offset: 2px;
+      }
+    }
+
     hr {
       margin: 10px 0;
       border: none;
@@ -902,6 +1331,55 @@ function fallbackImageOnError(event: Event): void {
       height: auto;
       border-radius: 6px;
       cursor: zoom-in;
+    }
+
+    .chat-image-frame {
+      position: relative;
+      display: inline-block;
+      width: min(100%, 320px);
+      max-width: 100%;
+      vertical-align: top;
+      line-height: 0;
+
+      &[data-image-state='ready'] {
+        width: auto;
+      }
+    }
+
+    .chat-image-placeholder {
+      display: block;
+      width: 100%;
+      max-width: 100%;
+      height: auto;
+      cursor: default;
+    }
+
+    .chat-image-real {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
+      object-fit: contain;
+    }
+
+    .chat-image-frame[data-image-state='ready'] {
+      .chat-image-real {
+        position: static;
+        width: auto;
+        max-width: 100%;
+        height: auto;
+        visibility: visible;
+        opacity: 1;
+        pointer-events: auto;
+        cursor: zoom-in;
+      }
+    }
+
+    .chat-image-frame[data-image-state='error'] .chat-image-real {
+      display: none;
     }
 
     pre {
@@ -923,7 +1401,7 @@ function fallbackImageOnError(event: Event): void {
     td {
       padding: 4px 8px;
       border: solid 1px var(--el-border-color-lighter);
-      font-size: 12px;
+      font-size: 0.92em;
       text-align: left;
       word-break: break-word;
       white-space: nowrap;

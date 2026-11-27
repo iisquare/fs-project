@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.iisquare.fs.base.core.util.ApiUtil;
 import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.base.core.util.FileUtil;
+import com.iisquare.fs.base.core.util.ValidateUtil;
 import com.iisquare.fs.web.core.mvc.FeignInterceptor;
 import com.iisquare.fs.web.cron.dao.RpcLogDao;
 import com.iisquare.fs.web.cron.entity.RpcLog;
@@ -17,6 +18,7 @@ import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClientBuilder;
 import org.apache.http.impl.conn.PoolingHttpClientConnectionManager;
 import org.quartz.*;
+import org.quartz.impl.matchers.GroupMatcher;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
@@ -65,9 +67,11 @@ public class RpcService implements DisposableBean {
         for (Map.Entry<?, ?> entry : param.entrySet()) {
             data.put(String.valueOf(entry.getKey()), entry.getValue());
         }
+        String description = DPUtil.trim(DPUtil.parseString(param.get("description")));
+        if (DPUtil.empty(description)) description = String.format("RPC调用：%s%s", app, uri);
         JobDetail detail = JobBuilder.newJob(RpcJob.class)
                 .withIdentity(JobKey.jobKey(name, group))
-                .withDescription(String.format("RPC调用：%s%s", app, uri))
+                .withDescription(description)
                 .storeDurably()
                 .usingJobData(data)
                 .build();
@@ -90,6 +94,15 @@ public class RpcService implements DisposableBean {
 
     private Map<String, Object> syncTriggers(Scheduler scheduler, JobKey jobKey, List<String> expressions, JobDataMap data) throws Exception {
         Set<TriggerKey> desired = new LinkedHashSet<>();
+        boolean hasExisting = false;
+        boolean allExistingPaused = true;
+        for (Trigger trigger : scheduler.getTriggersOfJob(jobKey)) {
+            hasExisting = true;
+            if (!Trigger.TriggerState.PAUSED.equals(scheduler.getTriggerState(trigger.getKey()))) {
+                allExistingPaused = false;
+                break;
+            }
+        }
         for (int index = 0; index < expressions.size(); index++) {
             String expression = DPUtil.trim(expressions.get(index));
             if (DPUtil.empty(expression)) continue;
@@ -105,8 +118,15 @@ public class RpcService implements DisposableBean {
             Trigger oldTrigger = scheduler.getTrigger(triggerKey);
             if (null == oldTrigger) {
                 scheduler.scheduleJob(builder.build());
+                if (hasExisting && allExistingPaused) {
+                    scheduler.pauseTrigger(triggerKey); // 已暂停作业新增计划时保持暂停
+                }
             } else {
+                Trigger.TriggerState oldState = scheduler.getTriggerState(triggerKey);
                 scheduler.rescheduleJob(triggerKey, builder.build());
+                if (Trigger.TriggerState.PAUSED.equals(oldState)) {
+                    scheduler.pauseTrigger(triggerKey); // 修改表达式后保持原有暂停状态
+                }
             }
         }
         // 覆盖式清理：当前作业下不在本次表达式列表中的触发器全部移除
@@ -115,6 +135,183 @@ public class RpcService implements DisposableBean {
             scheduler.unscheduleJob(trigger.getKey());
         }
         return ApiUtil.result(0, null, DPUtil.buildMap("jobKey", jobKey.toString(), "triggers", desired.size()));
+    }
+
+    /**
+     * RPC作业管理列表。与 /rpc/* 的业务同步接口分离，只扫描 RpcJob 类型的Quartz作业。
+     */
+    public Map<String, Object> searchJobs(Map<?, ?> param) {
+        Scheduler scheduler = nodeService.scheduler();
+        if (null == scheduler) return ApiUtil.result(1500, "调度服务未就绪", null);
+        int page = ValidateUtil.filterInteger(param.get("page"), true, 1, null, 1);
+        int pageSize = ValidateUtil.filterInteger(param.get("pageSize"), true, 1, 500, 15);
+        String name = DPUtil.trim(DPUtil.parseString(param.get("name")));
+        String group = DPUtil.trim(DPUtil.parseString(param.get("group")));
+        String app = DPUtil.trim(DPUtil.parseString(param.get("app")));
+        String uri = DPUtil.trim(DPUtil.parseString(param.get("uri")));
+        String state = DPUtil.trim(DPUtil.parseString(param.get("state")));
+        String keyword = DPUtil.trim(DPUtil.parseString(param.get("keyword")));
+        List<Map<String, Object>> rows = new ArrayList<>();
+        Map<String, Integer> summary = new LinkedHashMap<>();
+        summary.put("total", 0);
+        summary.put("active", 0);
+        summary.put("paused", 0);
+        summary.put("partial", 0);
+        summary.put("unscheduled", 0);
+        try {
+            for (JobKey jobKey : scheduler.getJobKeys(GroupMatcher.anyJobGroup())) {
+                JobDetail detail = scheduler.getJobDetail(jobKey);
+                if (null == detail || !RpcJob.class.getName().equals(detail.getJobClass().getName())) continue;
+                Map<String, Object> item = describeJob(scheduler, detail);
+                String itemState = DPUtil.parseString(item.get("state"));
+                summary.put("total", summary.get("total") + 1);
+                if (summary.containsKey(itemState.toLowerCase())) {
+                    summary.put(itemState.toLowerCase(), summary.get(itemState.toLowerCase()) + 1);
+                }
+                if (!matches(item, "name", name) || !matches(item, "group", group)
+                        || !matches(item, "app", app) || !matches(item, "uri", uri)) continue;
+                if (!DPUtil.empty(state) && !state.equalsIgnoreCase(itemState)
+                        && !("PAUSED".equalsIgnoreCase(state) && "PARTIAL".equalsIgnoreCase(itemState))) continue;
+                if (!DPUtil.empty(keyword) && !containsKeyword(item, keyword)) continue;
+                rows.add(item);
+            }
+        } catch (Exception e) {
+            return ApiUtil.result(5000, "获取RPC作业列表失败", e.getMessage());
+        }
+        rows.sort(Comparator.comparing((Map<String, Object> item) -> DPUtil.parseString(item.get("group")))
+                .thenComparing(item -> DPUtil.parseString(item.get("name"))));
+        int total = rows.size();
+        int from = Math.min((page - 1) * pageSize, total);
+        int to = Math.min(from + pageSize, total);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("page", page);
+        result.put("pageSize", pageSize);
+        result.put("total", total);
+        result.put("rows", rows.subList(from, to));
+        result.put("summary", summary);
+        return ApiUtil.result(0, null, result);
+    }
+
+    private Map<String, Object> describeJob(Scheduler scheduler, JobDetail detail) throws SchedulerException {
+        JobKey jobKey = detail.getKey();
+        JobDataMap data = detail.getJobDataMap();
+        List<Map<String, Object>> triggers = new ArrayList<>();
+        List<String> expressions = new ArrayList<>();
+        int paused = 0;
+        Date nextFireTime = null;
+        Date previousFireTime = null;
+        for (Trigger trigger : scheduler.getTriggersOfJob(jobKey)) {
+            Trigger.TriggerState triggerState = scheduler.getTriggerState(trigger.getKey());
+            if (Trigger.TriggerState.PAUSED.equals(triggerState)) paused++;
+            if (null != trigger.getNextFireTime()
+                    && (null == nextFireTime || trigger.getNextFireTime().before(nextFireTime))) {
+                nextFireTime = trigger.getNextFireTime();
+            }
+            if (null != trigger.getPreviousFireTime()
+                    && (null == previousFireTime || trigger.getPreviousFireTime().after(previousFireTime))) {
+                previousFireTime = trigger.getPreviousFireTime();
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", trigger.getKey().getName());
+            item.put("group", trigger.getKey().getGroup());
+            item.put("state", triggerState.name());
+            item.put("description", trigger.getDescription());
+            item.put("nextFireTime", trigger.getNextFireTime());
+            item.put("previousFireTime", trigger.getPreviousFireTime());
+            if (trigger instanceof CronTrigger) {
+                String expression = ((CronTrigger) trigger).getCronExpression();
+                item.put("expression", expression);
+                expressions.add(expression);
+            }
+            triggers.add(item);
+        }
+        String state;
+        if (triggers.isEmpty()) {
+            state = "UNSCHEDULED";
+        } else if (paused == triggers.size()) {
+            state = "PAUSED";
+        } else if (paused > 0) {
+            state = "PARTIAL";
+        } else {
+            state = "ACTIVE";
+        }
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("schedule", scheduler.getSchedulerName());
+        item.put("name", jobKey.getName());
+        item.put("group", jobKey.getGroup());
+        item.put("description", detail.getDescription());
+        item.put("app", data.get("app"));
+        item.put("uri", data.get("uri"));
+        item.put("args", data.get("args"));
+        item.put("arg", DPUtil.stringify(data.get("args")));
+        item.put("expressions", expressions);
+        item.put("triggers", triggers);
+        item.put("triggerCount", triggers.size());
+        item.put("state", state);
+        item.put("nextFireTime", nextFireTime);
+        item.put("previousFireTime", previousFireTime);
+        return item;
+    }
+
+    private boolean matches(Map<String, Object> item, String property, String expected) {
+        if (DPUtil.empty(expected)) return true;
+        String value = DPUtil.parseString(item.get(property));
+        return value.toLowerCase(Locale.ROOT).contains(expected.toLowerCase(Locale.ROOT));
+    }
+
+    private boolean containsKeyword(Map<String, Object> item, String keyword) {
+        String lower = keyword.toLowerCase(Locale.ROOT);
+        return matches(item, "name", keyword) || matches(item, "group", keyword)
+                || matches(item, "app", keyword) || matches(item, "uri", keyword)
+                || matches(item, "description", keyword) || lower.contains(
+                DPUtil.parseString(item.get("state")).toLowerCase(Locale.ROOT));
+    }
+
+    public Map<String, Object> infoJob(Map<?, ?> param) {
+        Scheduler scheduler = nodeService.scheduler();
+        if (null == scheduler) return ApiUtil.result(1500, "调度服务未就绪", null);
+        String name = DPUtil.trim(DPUtil.parseString(param.get("name")));
+        String group = DPUtil.trim(DPUtil.parseString(param.get("group")));
+        if (DPUtil.empty(name)) return ApiUtil.result(1001, "作业名称不能为空", name);
+        if (DPUtil.empty(group)) return ApiUtil.result(1002, "作业分组不能为空", group);
+        JobKey jobKey = JobKey.jobKey(name, group);
+        try {
+            JobDetail detail = scheduler.getJobDetail(jobKey);
+            if (null == detail || !RpcJob.class.getName().equals(detail.getJobClass().getName())) {
+                return ApiUtil.result(1404, "RPC作业不存在", jobKey.toString());
+            }
+            return ApiUtil.result(0, null, describeJob(scheduler, detail));
+        } catch (Exception e) {
+            return ApiUtil.result(5000, "获取RPC作业详情失败", e.getMessage());
+        }
+    }
+
+    public Map<String, Object> commandJob(Map<?, ?> param) {
+        Scheduler scheduler = nodeService.scheduler();
+        if (null == scheduler) return ApiUtil.result(1500, "调度服务未就绪", null);
+        String name = DPUtil.trim(DPUtil.parseString(param.get("name")));
+        String group = DPUtil.trim(DPUtil.parseString(param.get("group")));
+        String command = DPUtil.trim(DPUtil.parseString(param.get("command")));
+        if (DPUtil.empty(name)) return ApiUtil.result(1001, "作业名称不能为空", name);
+        if (DPUtil.empty(group)) return ApiUtil.result(1002, "作业分组不能为空", group);
+        JobKey jobKey = JobKey.jobKey(name, group);
+        try {
+            JobDetail detail = scheduler.getJobDetail(jobKey);
+            if (null == detail) return ApiUtil.result(1404, "RPC作业不存在", jobKey.toString());
+            switch (command) {
+                case "pause":
+                    scheduler.pauseJob(jobKey);
+                    break;
+                case "resume":
+                    scheduler.resumeJob(jobKey);
+                    break;
+                default:
+                    return ApiUtil.result(1405, "操作指令暂不支持", command);
+            }
+            return ApiUtil.result(0, null, describeJob(scheduler, detail));
+        } catch (Exception e) {
+            return ApiUtil.result(5001, "维护RPC作业失败", e.getMessage());
+        }
     }
 
     public Map<String, Object> trigger(Map<?, ?> param) {

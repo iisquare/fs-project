@@ -38,6 +38,10 @@ public class SparkRunner extends DAGRunner {
         return session;
     }
 
+    public JsonNode diagram() {
+        return diagram;
+    }
+
     /**
      * 是否流式计算（Spark Structured Streaming）
      */

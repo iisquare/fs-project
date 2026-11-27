@@ -138,6 +138,7 @@ public class DiagramService extends ServiceBase {
         if(param.containsKey("engine")) {
             if(!engines().containsKey(engine)) return ApiUtil.result(1002, "计算引擎参数异常", engine);
         }
+        int resourceAmount = Math.max(0, DPUtil.parseInt(param.get("resourceAmount")));
         if(param.containsKey("model")) {
             if(!models().containsKey(model)) return ApiUtil.result(1003, "处理模式参数异常", model);
         }
@@ -157,12 +158,65 @@ public class DiagramService extends ServiceBase {
         if(param.containsKey("engine") || null == info.getId()) info.setEngine(engine);
         if(param.containsKey("model") || null == info.getId()) info.setModel(model);
         if(param.containsKey("clusterId") || null == info.getId()) info.setClusterId(DPUtil.parseInt(param.get("clusterId")));
+        if(param.containsKey("resourceAmount") || null == info.getId()) info.setResourceAmount(resourceAmount);
         if(param.containsKey("content") || null == info.getId()) info.setContent(content);
         if(param.containsKey("expression") || null == info.getId()) info.setExpression(DPUtil.trim(DPUtil.parseString(param.get("expression"))));
         if(param.containsKey("schedule") || null == info.getId()) info.setSchedule(DPUtil.parseBoolean(param.get("schedule")) ? 1 : 0);
         if(param.containsKey("notify") || null == info.getId()) info.setNotify(DPUtil.stringify(param.get("notify")));
         if(param.containsKey("autoRecover") || null == info.getId()) info.setAutoRecover(DPUtil.parseBoolean(param.get("autoRecover")) ? 1 : 0);
         if(param.containsKey("maxRetry") || null == info.getId()) info.setMaxRetry(DPUtil.parseInt(param.get("maxRetry")));
+        if(param.containsKey("checkpointEnabled") || null == info.getId()) {
+            info.setCheckpointEnabled(DPUtil.parseBoolean(param.get("checkpointEnabled")) ? 1 : 0);
+        }
+        if(param.containsKey("checkpointMode") || null == info.getId()) {
+            String mode = DPUtil.trim(DPUtil.parseString(param.get("checkpointMode")))
+                    .toUpperCase(Locale.ROOT);
+            if (DPUtil.empty(mode)) mode = "EXACTLY_ONCE";
+            if (!Arrays.asList("EXACTLY_ONCE", "AT_LEAST_ONCE").contains(mode)) {
+                return ApiUtil.result(1006, "检查点语义参数异常", mode);
+            }
+            info.setCheckpointMode(mode);
+        }
+        if(param.containsKey("checkpointPath") || null == info.getId()) {
+            info.setCheckpointPath(DPUtil.trim(DPUtil.parseString(param.get("checkpointPath"))));
+        }
+        if(param.containsKey("checkpointInterval") || null == info.getId()) {
+            int interval = Math.max(0, DPUtil.parseInt(param.get("checkpointInterval")));
+            info.setCheckpointInterval(interval);
+        }
+        if(param.containsKey("checkpointTimeout") || null == info.getId()) {
+            info.setCheckpointTimeout(Math.max(0, DPUtil.parseInt(param.get("checkpointTimeout"))));
+        }
+        if(param.containsKey("checkpointMinPause") || null == info.getId()) {
+            info.setCheckpointMinPause(Math.max(0, DPUtil.parseInt(param.get("checkpointMinPause"))));
+        }
+        if(param.containsKey("checkpointMaxConcurrent") || null == info.getId()) {
+            info.setCheckpointMaxConcurrent(Math.max(1, DPUtil.parseInt(param.get("checkpointMaxConcurrent"))));
+        }
+        if(param.containsKey("checkpointTolerableFailures") || null == info.getId()) {
+            info.setCheckpointTolerableFailures(
+                    Math.max(0, DPUtil.parseInt(param.get("checkpointTolerableFailures"))));
+        }
+        if(param.containsKey("checkpointRetention") || null == info.getId()) {
+            String retention = DPUtil.trim(DPUtil.parseString(param.get("checkpointRetention")))
+                    .toUpperCase(Locale.ROOT);
+            if (!DPUtil.empty(retention)
+                    && !Arrays.asList("RETAIN_ON_CANCELLATION", "DELETE_ON_CANCELLATION",
+                    "NO_EXTERNALIZED_CHECKPOINTS").contains(retention)) {
+                return ApiUtil.result(1005, "检查点保留策略参数异常", retention);
+            }
+            info.setCheckpointRetention(retention);
+        }
+        if(param.containsKey("checkpointUnaligned") || null == info.getId()) {
+            info.setCheckpointUnaligned(DPUtil.parseBoolean(param.get("checkpointUnaligned")) ? 1 : 0);
+        }
+        if(param.containsKey("checkpointMaxRetained") || null == info.getId()) {
+            info.setCheckpointMaxRetained(Math.max(1, DPUtil.parseInt(param.get("checkpointMaxRetained"))));
+        }
+        if(param.containsKey("checkpointIntervalDuringBacklog") || null == info.getId()) {
+            info.setCheckpointIntervalDuringBacklog(
+                    Math.max(0, DPUtil.parseInt(param.get("checkpointIntervalDuringBacklog"))));
+        }
         if(param.containsKey("description") || null == info.getId()) info.setDescription(description);
         if(param.containsKey("sort") || null == info.getId()) info.setSort(sort);
         if(param.containsKey("status") || null == info.getId()) info.setStatus(status);

@@ -20,4 +20,9 @@ public class DorisConnector extends JDBCConnector {
     public String protocol() {
         return "mysql";
     }
+
+    @Override
+    public String driverClassName() {
+        return "com.mysql.cj.jdbc.Driver";
+    }
 }

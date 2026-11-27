@@ -66,7 +66,6 @@ public class ClusterController extends PermitControllerBase {
     public String configAction(ModelMap model) {
         model.put("status", clusterService.status());
         model.put("engines", clusterService.engines());
-        model.put("modes", clusterService.modes());
         return ApiUtil.echoResult(0, null, model);
     }
 

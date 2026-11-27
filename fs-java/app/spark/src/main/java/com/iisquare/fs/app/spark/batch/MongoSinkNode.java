@@ -39,21 +39,37 @@ public class MongoSinkNode extends AbstractMongoSink<Void> {
             uri += options.at("/hosts").asText() + "/";
         }
         config.put(OUTPUT_PREFIX + "connection.uri", uri);
-        config.put(OUTPUT_PREFIX + "database", options.at("/database").asText());
-        config.put(OUTPUT_PREFIX + "collection", options.at("/collection").asText());
+        String database = options.at("/database").asText();
+        String collection = options.at("/collection").asText();
+        if (DPUtil.empty(database) || DPUtil.empty(collection)) return false;
+        config.put(OUTPUT_PREFIX + "database", database);
+        config.put(OUTPUT_PREFIX + "collection", collection);
         int batchSize = options.at("/batchSize").asInt();
         if (batchSize > 0) config.put(OUTPUT_PREFIX + "maxBatchSize", String.valueOf(batchSize));
         String idFieldList = options.at("/idFieldList").asText();
         if (!DPUtil.empty(idFieldList)) config.put(OUTPUT_PREFIX + "idFieldList", idFieldList);
-        config.put(OUTPUT_PREFIX + "operationType", options.at("/operationType").asText("update"));
+        String operationType = options.at("/operationType").asText("update")
+                .toLowerCase(java.util.Locale.ROOT);
+        if (!java.util.Arrays.asList("replace", "insert", "update").contains(operationType)) {
+            return false;
+        }
+        config.put(OUTPUT_PREFIX + "operationType", operationType);
         this.config = config;
         return true;
     }
 
     @Override
-    public Void process() {
+    public Void process() throws Exception {
         Dataset<Row> dataset = SparkUtil.union(inputs(SparkTypes.DATASET));
-        dataset.write().format("mongodb").mode("append").options(config).save();
+        write(dataset);
         return null;
+    }
+
+    /**
+     * 写入一个已物化的批次。流式节点在 foreachBatch 中复用同一套写入语义。
+     */
+    protected void write(Dataset<Row> dataset) {
+        if (null == dataset) return;
+        dataset.write().format("mongodb").mode("append").options(config).save();
     }
 }

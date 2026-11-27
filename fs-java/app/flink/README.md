@@ -12,6 +12,16 @@ Flink计算框架，侧重流式处理。
 --add-exports java.base/sun.reflect.annotation=ALL-UNNAMED
 ```
 
+## 依赖与部署
+
+- `gradle :app:flink:jar` 生成作业入口 JAR，只包含应用类和内嵌的 `base:core`、`base:dag`。
+- `gradle :app:flink:jars` 将作业附加依赖同步到 `build/opt`，不会修改本地开发使用的 `runtimeClasspath`。
+- `build/opt` 不包含 Flink 发行版已经提供的框架模块（如 `flink-dist`、Table Planner、shaded 依赖）；
+  部署时只同步该目录中的连接器和第三方依赖，不要用整个 `runtimeClasspath` 覆盖集群 `lib`。
+- REST 提交只上传一个作业 JAR。若依赖没有打进作业 JAR，必须先将 `build/opt` 部署到计算节点的
+  `$FLINK_HOME/lib`，否则会出现第三方类或连接器类缺失。
+- 升级 Flink 后应核对 `FLINK_HOME/lib`，并同步维护 `build.gradle` 中的集群已有模块列表。
+
 ## 最佳实践
 
 ### 结构信息
@@ -48,5 +58,6 @@ FlinkUtil.union()
 
 - 在 `ext:flink` 本地调试时无需构建 JAR：清空 `jarURI` 并填写完整 `pkgClass`，节点会从当前进程 classpath 加载。
 - 正式运行时应配置可被计算节点访问的 `jarURI`，由 `JarClassLoader` 加载插件。
-- `JarClassLoader` 使用标准双亲委派；不要将框架主依赖重复打包进插件，否则可能因类型来自不同 Class 实例而导致校验失败。
+- Flink 2.x 用户代码默认使用 child-first classloader；不要将框架主依赖重复打包进插件，
+  否则可能因类型来自不同 Class 实例而导致校验失败。
 - 本地调试可使用 `FlinkApplication.debug(uri)`，默认限制 JDBC 数据源读取 200 行；`FlinkApplication.debug(uri, 0)` 表示不限制。

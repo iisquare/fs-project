@@ -2,17 +2,21 @@ package com.iisquare.fs.base.web.util;
 
 import javax.imageio.ImageIO;
 import java.awt.*;
-import java.awt.geom.AffineTransform;
+import java.awt.font.GlyphVector;
+import java.awt.geom.QuadCurve2D;
 import java.awt.image.BufferedImage;
 import java.io.*;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.Random;
 
 public class VerifyCodeUtil {
     // 使用到Algerian字体，系统里没有的话需要安装字体，字体只显示大写，去掉了1,0,i,o几个容易混淆的字符
     public static final String VERIFY_CODES = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-    private static Random random = new Random();
+    private static final Color[] CAPTCHA_COLORS = new Color[]{
+        new Color(20, 137, 132), new Color(52, 109, 224),
+        new Color(220, 72, 75), new Color(210, 118, 32),
+        new Color(127, 87, 217), new Color(126, 135, 48)
+    };
 
 
     /**
@@ -115,7 +119,7 @@ public class VerifyCodeUtil {
     public static String outputImage(int w, int h, String code) throws IOException {
         try (ByteArrayOutputStream os = new ByteArrayOutputStream()) {
             outputImage(w, h, os, code);
-            return "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(os.toByteArray());
+            return "data:image/png;base64," + Base64.getEncoder().encodeToString(os.toByteArray());
         }
     }
 
@@ -130,143 +134,89 @@ public class VerifyCodeUtil {
      */
     public static void outputImage(int w, int h, OutputStream os, String code) throws IOException {
         int verifySize = code.length();
-        BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
-        Random rand = new Random();
+        // 使用带透明通道的画布，验证码可直接叠加在输入框背景上
+        BufferedImage image = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
+        Random random = new Random();
         Graphics2D g2 = image.createGraphics();
         g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        Color[] colors = new Color[5];
-        Color[] colorSpaces = new Color[]{Color.WHITE, Color.CYAN,
-            Color.GRAY, Color.LIGHT_GRAY, Color.MAGENTA, Color.ORANGE,
-            Color.PINK, Color.YELLOW};
-        float[] fractions = new float[colors.length];
-        for (int i = 0; i < colors.length; i++) {
-            colors[i] = colorSpaces[rand.nextInt(colorSpaces.length)];
-            fractions[i] = rand.nextFloat();
-        }
-        Arrays.sort(fractions);
+        g2.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+        g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
 
-        g2.setColor(Color.GRAY);// 设置边框色
-        g2.fillRect(0, 0, w, h);
-
-        Color c = getRandColor(200, 250);
-        g2.setColor(c);// 设置背景色
-        g2.fillRect(0, 2, w, h - 4);
-
-        //绘制干扰线
-        Random random = new Random();
-        g2.setColor(getRandColor(160, 200));// 设置线条的颜色
-        for (int i = 0; i < 20; i++) {
-            int x = random.nextInt(w - 1);
-            int y = random.nextInt(h - 1);
-            int xl = random.nextInt(6) + 1;
-            int yl = random.nextInt(12) + 1;
-            g2.drawLine(x, y, x + xl + 40, y + yl + 20);
+        // 使用低透明度曲线和细小柔光噪点代替铺满画面的干扰线
+        g2.setStroke(new BasicStroke(1f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        for (int i = 0; i < 4; i++) {
+            Color color = withAlpha(CAPTCHA_COLORS[random.nextInt(CAPTCHA_COLORS.length)], 55 + random.nextInt(36));
+            int startY = random.nextInt(h);
+            int endY = random.nextInt(h);
+            g2.setColor(color);
+            g2.draw(new QuadCurve2D.Float(
+                -8, startY,
+                w / 2f, startY + random.nextInt(24) - 12,
+                w + 8, endY
+            ));
         }
 
-        // 添加噪点
-        float yawpRate = 0.05f;// 噪声率
-        int area = (int) (yawpRate * w * h);
-        for (int i = 0; i < area; i++) {
-            int x = random.nextInt(w);
-            int y = random.nextInt(h);
-            int rgb = getRandomIntColor();
-            image.setRGB(x, y, rgb);
+        // 添加少量空心小圆，呼应字符的空心轮廓
+        for (int i = 0; i < 4; i++) {
+            int diameter = 4 + random.nextInt(4);
+            int x = random.nextInt(w - diameter);
+            int y = random.nextInt(h - diameter);
+            g2.setColor(withAlpha(CAPTCHA_COLORS[random.nextInt(CAPTCHA_COLORS.length)], 90 + random.nextInt(51)));
+            g2.drawOval(x, y, diameter, diameter);
         }
 
-        shear(g2, w, h, c);// 使图片扭曲
+        int dotCount = Math.max(36, w * h / 65);
+        for (int i = 0; i < dotCount; i++) {
+            Color color = withAlpha(CAPTCHA_COLORS[random.nextInt(CAPTCHA_COLORS.length)], 24 + random.nextInt(34));
+            int size = random.nextFloat() < 0.12f ? 2 : 1;
+            g2.setColor(color);
+            g2.fillOval(random.nextInt(w - size), random.nextInt(h - size), size, size);
+        }
 
-        g2.setColor(getRandColor(100, 160));
-        int fontSize = h - 4;
-        Font font = new Font("Algerian", Font.ITALIC, fontSize);
+        int fontSize = Math.max(18, h - 8);
+        Font font = new Font("Algerian", Font.BOLD | Font.ITALIC, fontSize);
+        if (!"Algerian".equalsIgnoreCase(font.getFamily())) {
+            font = new Font(Font.SANS_SERIF, Font.BOLD | Font.ITALIC, fontSize);
+        }
         g2.setFont(font);
-        char[] chars = code.toCharArray();
+        FontMetrics metrics = g2.getFontMetrics(font);
+        int slotWidth = (w - 10) / verifySize;
         for (int i = 0; i < verifySize; i++) {
-            AffineTransform affine = new AffineTransform();
-            affine.setToRotation(Math.PI / 4 * rand.nextDouble() * (rand.nextBoolean() ? 1 : -1), (w / verifySize) * i + fontSize / 2, h / 2);
-            g2.setTransform(affine);
-            g2.drawChars(chars, i, 1, ((w - 10) / verifySize) * i + 5, h / 2 + fontSize / 2 - 10);
+            String text = String.valueOf(code.charAt(i));
+            int charWidth = metrics.charWidth(code.charAt(i));
+            int x = 5 + i * slotWidth + Math.max(0, (slotWidth - charWidth) / 2) + random.nextInt(3) - 1;
+            int baseline = Math.max(metrics.getAscent(), (h - metrics.getHeight()) / 2 + metrics.getAscent())
+                + random.nextInt(3) - 1;
+            double angle = (random.nextDouble() - 0.5d) * 0.36d;
+
+            Graphics2D glyph = (Graphics2D) g2.create();
+            glyph.setFont(font);
+            glyph.setColor(withAlpha(CAPTCHA_COLORS[random.nextInt(CAPTCHA_COLORS.length)], 242 + random.nextInt(14)));
+            glyph.setStroke(new BasicStroke(1.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            glyph.rotate(angle, x + charWidth / 2d, baseline - metrics.getAscent() / 2d);
+            GlyphVector glyphVector = font.createGlyphVector(glyph.getFontRenderContext(), text);
+            glyph.draw(glyphVector.getOutline(x, baseline));
+            glyph.dispose();
+        }
+
+        // 在字符上方增加极淡的细线，提升识别干扰但不过度遮挡
+        g2.setStroke(new BasicStroke(1f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        for (int i = 0; i < 2; i++) {
+            Color color = withAlpha(CAPTCHA_COLORS[random.nextInt(CAPTCHA_COLORS.length)], 58 + random.nextInt(35));
+            int startX = random.nextInt(w / 4);
+            int startY = random.nextInt(h);
+            int endX = w / 2 + random.nextInt(w / 2);
+            int endY = random.nextInt(h);
+            g2.setColor(color);
+            g2.drawLine(startX, startY, endX, endY);
         }
 
         g2.dispose();
-        ImageIO.write(image, "jpg", os);
+        ImageIO.write(image, "png", os);
     }
 
-    private static Color getRandColor(int fc, int bc) {
-        if (fc > 255)
-            fc = 255;
-        if (bc > 255)
-            bc = 255;
-        int r = fc + random.nextInt(bc - fc);
-        int g = fc + random.nextInt(bc - fc);
-        int b = fc + random.nextInt(bc - fc);
-        return new Color(r, g, b);
-    }
-
-    private static int getRandomIntColor() {
-        int[] rgb = getRandomRgb();
-        int color = 0;
-        for (int c : rgb) {
-            color = color << 8;
-            color = color | c;
-        }
-        return color;
-    }
-
-    private static int[] getRandomRgb() {
-        int[] rgb = new int[3];
-        for (int i = 0; i < 3; i++) {
-            rgb[i] = random.nextInt(255);
-        }
-        return rgb;
-    }
-
-    private static void shear(Graphics g, int w1, int h1, Color color) {
-        shearX(g, w1, h1, color);
-        shearY(g, w1, h1, color);
-    }
-
-    private static void shearX(Graphics g, int w1, int h1, Color color) {
-
-        int period = random.nextInt(2);
-
-        boolean borderGap = true;
-        int frames = 1;
-        int phase = random.nextInt(2);
-
-        for (int i = 0; i < h1; i++) {
-            double d = (double) (period >> 1)
-                * Math.sin((double) i / (double) period
-                + (6.2831853071795862D * (double) phase)
-                / (double) frames);
-            g.copyArea(0, i, w1, 1, (int) d, 0);
-            if (borderGap) {
-                g.setColor(color);
-                g.drawLine((int) d, i, 0, i);
-                g.drawLine((int) d + w1, i, w1, i);
-            }
-        }
-
-    }
-
-    private static void shearY(Graphics g, int w1, int h1, Color color) {
-
-        int period = random.nextInt(40) + 10; // 50;
-
-        boolean borderGap = true;
-        int frames = 20;
-        int phase = 7;
-        for (int i = 0; i < w1; i++) {
-            double d = (double) (period >> 1)
-                * Math.sin((double) i / (double) period
-                + (6.2831853071795862D * (double) phase)
-                / (double) frames);
-            g.copyArea(i, 0, 1, h1, 0, (int) d);
-            if (borderGap) {
-                g.setColor(color);
-                g.drawLine(i, (int) d, i, 0);
-                g.drawLine(i, (int) d + h1, i, h1);
-            }
-        }
+    private static Color withAlpha(Color color, int alpha) {
+        return new Color(color.getRed(), color.getGreen(), color.getBlue(), Math.min(255, Math.max(0, alpha)));
     }
 
     public static void main(String[] args) throws IOException {
@@ -274,7 +224,7 @@ public class VerifyCodeUtil {
         int w = 200, h = 80;
         for (int i = 0; i < 50; i++) {
             String verifyCode = generateVerifyCode(4);
-            File file = new File(dir, verifyCode + ".jpg");
+            File file = new File(dir, verifyCode + ".png");
             outputImage(w, h, file, verifyCode);
         }
     }

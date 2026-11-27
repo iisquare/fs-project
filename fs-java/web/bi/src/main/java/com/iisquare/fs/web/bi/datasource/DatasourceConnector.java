@@ -21,6 +21,7 @@ public abstract class DatasourceConnector<T> {
             case "mysql" -> new MySQLConnector(type, config);
             case "doris" -> new DorisConnector(type, config);
             case "postgresql", "postgres" -> new PostgreSQLConnector(type, config);
+            case "dameng" -> new DamengConnector(type, config);
             case "http" -> new HttpConnector(type, config);
             case "elasticsearch" -> new ElasticsearchConnector(type, config);
             case "mongodb" -> new MongoDBConnector(type, config);

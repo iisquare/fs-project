@@ -12,6 +12,7 @@ import com.iisquare.fs.base.web.util.RpcUtil;
 import com.iisquare.fs.web.bi.dao.DiagramDao;
 import com.iisquare.fs.web.bi.entity.Cluster;
 import com.iisquare.fs.web.bi.entity.Datasource;
+import com.iisquare.fs.web.bi.entity.Deployment;
 import com.iisquare.fs.web.bi.entity.Diagram;
 import com.iisquare.fs.web.bi.entity.Job;
 import com.iisquare.fs.web.bi.datasource.DatasourceConnector;
@@ -30,6 +31,8 @@ import org.apache.http.util.EntityUtils;
 import org.bson.Document;
 import org.elasticsearch.client.Request;
 import org.elasticsearch.client.Response;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URLDecoder;
@@ -50,6 +53,8 @@ import java.util.regex.Pattern;
 @Service
 public class DAGService extends ServiceBase {
 
+    private static final Logger log = LoggerFactory.getLogger(DAGService.class);
+
     @Autowired
     DiagramDao diagramDao;
     @Autowired
@@ -57,11 +62,15 @@ public class DAGService extends ServiceBase {
     @Autowired
     JobService jobService;
     @Autowired
+    DeploymentService deploymentService;
+    @Autowired
     DatasourceService datasourceService;
     @Autowired
     AlarmService alarmService;
     @Autowired
     JarCatalogService jarCatalogService;
+    @Autowired
+    ExcelFileService excelFileService;
     @Autowired
     DefaultRbacService rbacService;
     @Autowired
@@ -74,6 +83,8 @@ public class DAGService extends ServiceBase {
     int debugPreviewLimit;
     @Value("${fs.bi.jar.debug-expire:21600000}")
     int jarDebugExpire;
+    @Value("${fs.bi.excel.runtime-expire:21600000}")
+    int excelRuntimeExpire;
 
     private static final Pattern SAFE_NAME = Pattern.compile("^[A-Za-z][A-Za-z0-9_]*$");
     private static final int MAX_TABLE_ROWS = 1000;
@@ -108,16 +119,27 @@ public class DAGService extends ServiceBase {
         int clusterId = DPUtil.parseInt(param.get("clusterId"));
         if (clusterId < 1) clusterId = DPUtil.parseInt(diagram.getClusterId());
         Cluster cluster = clusterService.info(clusterId);
-        frame.set("cluster", clusterNode(cluster, diagram.getEngine()));
+        frame.set("cluster", clusterNode(cluster, diagram.getEngine(), diagram.getResourceAmount()));
+        frame.put("clusterId", clusterId);
         frame.set("data", param.containsKey("data") ? DPUtil.toJSON(param.get("data")) : DPUtil.objectNode());
         if (param.containsKey("diagramUrl")) frame.put("diagramUrl", DPUtil.parseString(param.get("diagramUrl")));
+        int uid = null == request ? 0 : rbacUid(request);
+        Deployment deployment = deploymentService.find(diagram.getId(), null == cluster ? 0 : cluster.getId());
+        Map<String, Object> conflict = deploymentConflict(deployment);
+        if (null != conflict) return conflict;
+        deployment = deploymentService.prepare(diagram, cluster, uid);
         ObjectNode executionFrame = frame.deepCopy();
         String datasourceError = resolveDatasources(executionFrame);
         if (!DPUtil.empty(datasourceError)) return ApiUtil.result(1003, datasourceError, id);
         String ontologyError = resolveOntologies(executionFrame);
         if (!DPUtil.empty(ontologyError)) return ApiUtil.result(1003, ontologyError, id);
-        int uid = null == request ? 0 : rbacUid(request);
-        Job job = jobService.create(diagram, cluster, triggerType, frame.at("/data"), frame, uid);
+        String excelError = resolveExcelFiles(executionFrame, excelRuntimeExpire);
+        if (!DPUtil.empty(excelError)) return ApiUtil.result(1003, excelError, id);
+        int attemptNo = null == deployment ? 1 : deploymentService.nextAttempt(deployment.getId());
+        Job job = jobService.create(diagram, cluster, triggerType, frame.at("/data"), frame,
+                uid, null == deployment ? null : deployment.getId(), attemptNo, null);
+        deploymentService.bind(deployment, job);
+        prepareRemoteSubmission(job, executionFrame);
         return submit(job, diagram, executionFrame, triggerType);
     }
 
@@ -133,7 +155,7 @@ public class DAGService extends ServiceBase {
         if (DPUtil.empty(nodeId)) return ApiUtil.result(1001, "调试节点不能为空", nodeId);
         ObjectNode frame = diagram(id, DPUtil.objectNode());
         if (null == frame) return ApiUtil.result(404, "编排流程不存在或已禁用", id);
-        frame.set("cluster", clusterNode(null, diagram.getEngine()));
+        frame.set("cluster", clusterNode(null, diagram.getEngine(), diagram.getResourceAmount()));
         frame.put("debug", nodeId);
         int previewLimit = DPUtil.parseInt(param.get("previewLimit"));
         if (previewLimit < 1) previewLimit = debugPreviewLimit;
@@ -147,9 +169,16 @@ public class DAGService extends ServiceBase {
         if (!DPUtil.empty(ontologyError)) return ApiUtil.result(1003, ontologyError, id);
         String jarError = resolveJars(executionFrame, jarDebugExpire);
         if (!DPUtil.empty(jarError)) return ApiUtil.result(1003, jarError, id);
+        String excelError = resolveExcelFiles(executionFrame, excelRuntimeExpire);
+        if (!DPUtil.empty(excelError)) return ApiUtil.result(1003, excelError, id);
         int uid = null == request ? 0 : rbacUid(request);
         Job job = jobService.create(diagram, null, Job.TRIGGER_DEBUG, frame.at("/data"), frame, uid);
+        long started = System.currentTimeMillis();
+        log.info("[bi-dag-debug] submit job={} diagram={} engine={} node={} limit={}",
+                job.getId(), id, diagram.getEngine(), nodeId, previewLimit);
         Map<String, Object> result = submit(diagram.getEngine(), executionFrame);
+        log.info("[bi-dag-debug] response job={} code={} elapsed={}ms",
+                job.getId(), ApiUtil.code(result), System.currentTimeMillis() - started);
         if (ApiUtil.succeed(result)) {
             JsonNode data = DPUtil.toJSON(ApiUtil.data(result, Object.class));
             if (data.path("succeeded").asBoolean(true)) {
@@ -226,6 +255,7 @@ public class DAGService extends ServiceBase {
             DatabaseMetaData meta = connection.getMetaData();
             boolean mysqlLike = "mysql".equals(datasource.getType()) || "doris".equals(datasource.getType());
             boolean postgresql = isPostgresql(datasource.getType());
+            boolean schemaQualified = isSchemaQualified(datasource.getType());
             List<String> catalogs = new ArrayList<>();
             if (!DPUtil.empty(requestedDatabase)) {
                 catalogs.add(requestedDatabase);
@@ -270,7 +300,7 @@ public class DAGService extends ServiceBase {
                             String tableCatalog = DPUtil.trim(resultSet.getString("TABLE_CAT"));
                             if (DPUtil.empty(tableCatalog)) tableCatalog = DPUtil.parseString(currentCatalog);
                             String tableSchema = DPUtil.trim(resultSet.getString("TABLE_SCHEM"));
-                            if (postgresql && isSystemSchema(tableSchema)) continue;
+                            if (schemaQualified && isSystemSchema(datasource.getType(), tableSchema)) continue;
                             String qualifiedName = qualifiedTableName(datasource.getType(), tableCatalog, tableSchema, name);
                             String resourceKey = tableCatalog + "\u0000" + tableSchema + "\u0000" + name;
                             if (!names.add(resourceKey.toLowerCase())) continue;
@@ -445,7 +475,7 @@ public class DAGService extends ServiceBase {
     }
 
     private String qualifiedTableName(String datasourceType, String catalog, String schema, String table) {
-        if (isPostgresql(datasourceType) && !DPUtil.empty(schema)) {
+        if (isSchemaQualified(datasourceType) && !DPUtil.empty(schema)) {
             return schema + "." + table;
         }
         if (!DPUtil.empty(catalog)) return catalog + "." + table;
@@ -454,18 +484,19 @@ public class DAGService extends ServiceBase {
     }
 
     private String quoteTableName(String datasourceType, String catalog, String schema, String table) {
-        if (isPostgresql(datasourceType) && !DPUtil.empty(schema)) {
+        if (isSchemaQualified(datasourceType) && !DPUtil.empty(schema)) {
             return quoteIdentifier(schema, "\"") + "." + quoteIdentifier(table, "\"");
         }
+        boolean doubleQuote = isDoubleQuoted(datasourceType);
         if (!DPUtil.empty(catalog)) {
-            String quote = isPostgresql(datasourceType) ? "\"" : "`";
+            String quote = doubleQuote ? "\"" : "`";
             return quoteIdentifier(catalog, quote) + "." + quoteIdentifier(table, quote);
         }
         if (!DPUtil.empty(schema)) {
-            String quote = isPostgresql(datasourceType) ? "\"" : "`";
+            String quote = doubleQuote ? "\"" : "`";
             return quoteIdentifier(schema, quote) + "." + quoteIdentifier(table, quote);
         }
-        String quote = isPostgresql(datasourceType) ? "\"" : "`";
+        String quote = doubleQuote ? "\"" : "`";
         return quoteIdentifier(table, quote);
     }
 
@@ -477,7 +508,27 @@ public class DAGService extends ServiceBase {
         return "postgresql".equals(datasourceType) || "postgres".equals(datasourceType);
     }
 
-    private boolean isSystemSchema(String schema) {
+    private boolean isDameng(String datasourceType) {
+        return "dameng".equals(datasourceType);
+    }
+
+    private boolean isSchemaQualified(String datasourceType) {
+        return isPostgresql(datasourceType) || isDameng(datasourceType);
+    }
+
+    private boolean isDoubleQuoted(String datasourceType) {
+        return isSchemaQualified(datasourceType);
+    }
+
+    private boolean isSystemSchema(String datasourceType, String schema) {
+        if (isDameng(datasourceType)) {
+            String name = DPUtil.parseString(schema).toUpperCase();
+            return "SYS".equals(name)
+                    || "SYSAUDITOR".equals(name)
+                    || "SYSSSO".equals(name)
+                    || "CTISYS".equals(name)
+                    || "SYSJOB".equals(name);
+        }
         return "information_schema".equals(schema)
                 || "pg_catalog".equals(schema)
                 || (null != schema && schema.startsWith("pg_"));
@@ -528,7 +579,7 @@ public class DAGService extends ServiceBase {
                 catalog = parts[parts.length - 3];
                 schema = parts[parts.length - 2];
             } else if (parts.length == 2) {
-                if (isPostgresql(datasource.getType())) schema = parts[0];
+                if (isSchemaQualified(datasource.getType())) schema = parts[0];
                 else catalog = parts[0];
             }
             ObjectNode result = DPUtil.objectNode();
@@ -563,11 +614,30 @@ public class DAGService extends ServiceBase {
         }
     }
 
-    private Map<String, Object> submit(Job job, Diagram diagram, ObjectNode frame, String triggerType) {
-        Map<String, Object> result = submit(diagram.getEngine(), frame);
+    Map<String, Object> submit(Job job, Diagram diagram, ObjectNode frame, String triggerType) {
+        Map<String, Object> result;
+        try {
+            result = submit(diagram.getEngine(), frame);
+        } catch (Exception e) {
+            String detail = DPUtil.trim(e.getMessage());
+            if (DPUtil.empty(detail)) detail = e.getClass().getSimpleName();
+            String message = "提交计算服务异常：" + detail;
+            ObjectNode data = DPUtil.objectNode();
+            data.put("message", message);
+            data.put("exception", e.getClass().getName());
+            data.put("job", job.getId());
+            data.put("state", Job.STATE_UNKNOWN);
+            jobService.unknown(job, message, data);
+            alarmService.alarm(job, "SUBMIT_EXCEPTION", message);
+            deploymentService.touch(job, message);
+            Map<String, Object> failed = ApiUtil.result(1500, message, data);
+            failed.put("job", job.getId());
+            return failed;
+        }
         if (!ApiUtil.succeed(result)) {
             jobService.failed(job, ApiUtil.message(result));
             alarmService.alarm(job, "SUBMIT_FAILED", ApiUtil.message(result));
+            deploymentService.touch(job, ApiUtil.message(result));
             result.put("job", job.getId());
             return result;
         }
@@ -577,6 +647,15 @@ public class DAGService extends ServiceBase {
         boolean asynchronous = "remote".equals(frame.at("/cluster/mode").asText(""))
                 || "stream".equals(diagram.getModel());
         String state = asynchronous ? Job.STATE_RUNNING : Job.STATE_FINISHED;
+        if (asynchronous && DPUtil.empty(remoteId)) {
+            String message = "作业已提交，但计算服务未返回远程作业标识，无法自动同步运行状态";
+            jobService.unknown(job, message, data);
+            deploymentService.touch(job, message);
+            result.put("job", job.getId());
+            result.put("state", Job.STATE_UNKNOWN);
+            result.put("message", message);
+            return result;
+        }
         jobService.submitted(job, remoteId, state, data);
         result.put("job", job.getId());
         result.put("state", state);
@@ -608,19 +687,32 @@ public class DAGService extends ServiceBase {
      * 构造传递给计算引擎的集群配置节点
      */
     public ObjectNode clusterNode(Cluster cluster, String engine) {
+        return clusterNode(cluster, engine, 0);
+    }
+
+    /**
+     * 构造集群配置，并把编排级资源申请覆盖到本次提交使用的临时配置。
+     * resourceAmount 为 0 时保持集群默认值，不改变旧编排的提交行为。
+     */
+    public ObjectNode clusterNode(Cluster cluster, String engine, Integer resourceAmount) {
         ObjectNode node = DPUtil.objectNode();
-        if (null == cluster || !"remote".equals(cluster.getMode())) {
+        int amount = null == resourceAmount ? 0 : Math.max(0, resourceAmount);
+        node.put("resourceAmount", amount);
+        // 集群选择本身就是远程执行的唯一入口；本地执行不再依赖集群记录。
+        if (null == cluster) {
             node.put("mode", "local");
             return node;
         }
         node.put("mode", "remote");
         JsonNode content = DPUtil.parseJSON(cluster.getContent());
         if (content.isObject()) node.setAll((ObjectNode) content);
-        if (DPUtil.empty(node.at("/entryClass").asText(""))) {
-            node.put("entryClass", "flink".equals(engine)
-                    ? "com.iisquare.fs.app.flink.FlinkApplication"
-                    : "com.iisquare.fs.app.spark.SparkApplication");
-        }
+        node.remove("jar");
+        node.remove("entryClass");
+        node.put("resourceAmount", amount);
+        // 编排入口由平台固定，避免集群配置中的历史值覆盖运行版本。
+        node.put("entryClass", "flink".equals(engine)
+                ? "com.iisquare.fs.app.flink.FlinkApplication"
+                : "com.iisquare.fs.app.spark.SparkApplication");
         return node;
     }
 
@@ -687,6 +779,37 @@ public class DAGService extends ServiceBase {
         return null;
     }
 
+    /**
+     * Excel 节点选择文件服务中的文件后，运行时按 fileId 换取远程访问地址。
+     *
+     * 仅改写本次提交的临时 frame，流程内容和作业快照仍保存文件标识；未配置
+     * fileId 的旧流程继续使用节点原有的 path，兼容 HDFS、本地路径等地址。
+     */
+    String resolveExcelFiles(ObjectNode frame, int expire) {
+        JsonNode nodes = frame.get("nodes");
+        if (null == nodes || !nodes.isArray()) return null;
+        Map<String, String> urls = new HashMap<>();
+        for (JsonNode item : nodes) {
+            if (!item.isObject() || !"ExcelSource".equals(item.at("/type").asText())) continue;
+            JsonNode optionsNode = item.get("options");
+            if (null == optionsNode || !optionsNode.isObject()) continue;
+            ObjectNode options = (ObjectNode) optionsNode;
+            String fileId = DPUtil.trim(options.at("/fileId").asText(""));
+            if (DPUtil.empty(fileId)) continue;
+            String url = urls.get(fileId);
+            if (null == url) {
+                url = excelFileService.temporaryUrl(fileId, expire);
+                urls.put(fileId, null == url ? "" : url);
+            }
+            if (DPUtil.empty(url)) {
+                String name = item.at("/name").asText(item.at("/id").asText("未命名节点"));
+                return String.format("节点“%s”引用的 Excel 文件不存在、已删除或无法生成远程访问链接", name);
+            }
+            options.put("path", url);
+        }
+        return null;
+    }
+
     private String applyDatasource(ObjectNode options, String nodeType, Datasource datasource) {
         JsonNode config = DPUtil.parseJSON(datasource.getContent());
         if (null == config || !config.isObject()) {
@@ -697,21 +820,14 @@ public class DAGService extends ServiceBase {
         switch (nodeType) {
             case "JDBCSource":
             case "JDBCSink": {
-                if (!isDatasourceType(type, "mysql", "doris", "postgresql", "postgres")) {
-                    return "只能引用 MySQL、Doris 或 PostgreSQL 数据源";
+                if (!isDatasourceType(type, "mysql", "doris", "postgresql", "postgres", "dameng")) {
+                    return "只能引用 MySQL、Doris、PostgreSQL 或达梦数据源";
                 }
                 String host = config.at("/host").asText();
                 if (DPUtil.empty(host)) return String.format("引用的数据源“%s”缺少主机地址", datasource.getName());
-                boolean postgresql = "postgresql".equals(type) || "postgres".equals(type);
-                String protocol = postgresql ? "postgresql" : "mysql";
-                int port = config.at("/port").asInt(0);
-                String url = "jdbc:" + protocol + "://" + host;
-                if (port > 0) url += ":" + port;
-                url += "/" + config.at("/database").asText("");
-                String params = config.at("/paramsQueryString").asText("");
-                if (!DPUtil.empty(params)) url += "?" + params;
-                options.put("url", url);
-                options.put("driver", postgresql ? "org.postgresql.Driver" : "com.mysql.cj.jdbc.Driver");
+                JDBCConnector jdbc = (JDBCConnector) DatasourceConnector.connector(type, config);
+                options.put("url", jdbc.url(config.at("/database").asText("")));
+                options.put("driver", jdbc.driverClassName());
                 options.put("username", config.at("/username").asText(""));
                 options.put("password", config.at("/password").asText(""));
                 return null;
@@ -1024,6 +1140,14 @@ public class DAGService extends ServiceBase {
         Job job = jobService.info(jobId);
         if (null == job) return ApiUtil.result(404, "作业记录不存在", jobId);
         if (jobService.isTerminal(job.getState())) return ApiUtil.result(1002, "作业已结束，无需取消", job.getState());
+        // 用户取消即移出管控，先撤销期望运行状态，避免远程取消期间监控线程自动拉起。
+        deploymentService.stop(job);
+        if (DPUtil.empty(job.getJobId())) {
+            String message = "作业尚未获取远程标识，已取消本地运行并移出管控列表";
+            jobService.state(job, Job.STATE_CANCELLED, message, null);
+            return ApiUtil.result(0, null, DPUtil.buildMap(
+                    "job", jobId, "state", Job.STATE_CANCELLED, "message", message));
+        }
         Cluster cluster = clusterService.info(job.getClusterId());
         ObjectNode content = clusterNode(cluster, job.getEngine());
         Map<String, Object> result;
@@ -1041,17 +1165,175 @@ public class DAGService extends ServiceBase {
     }
 
     /**
-     * 重新提交流程，用于人工重跑与自动恢复
+     * 将任务移出管控列表。远程仍活动的实例先尝试取消；已经失败的实例只需撤销
+     * Deployment 的期望运行状态，后续监控和自动恢复都不再处理它。
+     */
+    public Map<String, Object> stop(Integer jobId) {
+        Job job = jobService.info(jobId);
+        if (null == job) return ApiUtil.result(404, "作业记录不存在", jobId);
+        Deployment deployment = deploymentService.deployment(job);
+        if (null == deployment) {
+            return ApiUtil.result(1006, "该运行不属于流任务管控列表", jobId);
+        }
+        if (jobService.isActive(job.getState())) {
+            Map<String, Object> result = cancel(jobId);
+            if (!ApiUtil.succeed(result)) return result;
+        } else {
+            deploymentService.stop(job);
+        }
+        return ApiUtil.result(0, null, DPUtil.buildMap(
+                "job", jobId, "deployment", deployment.getId(), "managed", false));
+    }
+
+    /**
+     * 兼容旧接口：默认按历史快照恢复，显式传 latestDiagram=true 才使用当前编排。
      */
     public Map<String, Object> restart(Integer jobId, Map<?, ?> param, HttpServletRequest request, String triggerType) {
         Job job = jobService.info(jobId);
         if (null == job) return ApiUtil.result(404, "作业记录不存在", jobId);
-        Map<String, Object> options = new HashMap<>();
-        for (Map.Entry<?, ?> entry : param.entrySet()) {
-            options.put(DPUtil.parseString(entry.getKey()), entry.getValue());
+        if (DPUtil.parseBoolean(param.get("latestDiagram"))) {
+            Map<String, Object> options = new HashMap<>();
+            if (null != param) {
+                for (Map.Entry<?, ?> entry : param.entrySet()) {
+                    options.put(DPUtil.parseString(entry.getKey()), entry.getValue());
+                }
+            }
+            if (DPUtil.parseInt(options.get("clusterId")) < 1) options.put("clusterId", job.getClusterId());
+            return run(job.getDiagramId(), options, request, triggerType);
         }
-        if (DPUtil.parseInt(options.get("clusterId")) < 1) options.put("clusterId", job.getClusterId());
-        return run(job.getDiagramId(), options, request, triggerType);
+        return restore(jobId, param, request, triggerType);
+    }
+
+    /**
+     * 按历史运行快照恢复。
+     *
+     * 编排内容、运行参数和检查点运行配置来自源 Job；目标集群可以显式覆盖。恢复会创建
+     * 新的 Attempt，并记录 parentJobId，防止当前流程的后续修改悄悄改变历史任务语义。
+     */
+    public Map<String, Object> restore(Integer sourceJobId, Map<?, ?> param,
+                                       HttpServletRequest request, String triggerType) {
+        Job source = jobService.info(sourceJobId);
+        if (null == source) return ApiUtil.result(404, "作业记录不存在", sourceJobId);
+        JsonNode parsed = DPUtil.parseJSON(source.getContent());
+        if (null == parsed || !parsed.isObject()) {
+            return ApiUtil.result(1004, "历史作业缺少可恢复的编排快照", sourceJobId);
+        }
+        ObjectNode frame = ((ObjectNode) parsed).deepCopy();
+        Map<?, ?> input = null == param ? Map.of() : param;
+        // 已归属管控对象的运行始终恢复到同一 Deployment/集群，避免一次恢复生成新的管控行。
+        int clusterId = null != source.getDeploymentId() && source.getDeploymentId() > 0
+                ? DPUtil.parseInt(source.getClusterId()) : DPUtil.parseInt(input.get("clusterId"));
+        if (clusterId < 1) clusterId = null == source.getClusterId() ? 0 : source.getClusterId();
+        Cluster cluster = clusterService.info(clusterId);
+        if (clusterId > 0 && null == cluster) {
+            return ApiUtil.result(1005, "目标计算集群不存在或已删除", clusterId);
+        }
+
+        Diagram current = JPAUtil.findById(diagramDao, source.getDiagramId(), Diagram.class);
+        Diagram diagram = new Diagram();
+        diagram.setId(source.getDiagramId());
+        diagram.setName(source.getName());
+        diagram.setEngine(source.getEngine());
+        diagram.setModel(source.getModel());
+        diagram.setClusterId(clusterId);
+        int resourceAmount = Math.max(0, frame.at("/resourceAmount").asInt(0));
+        diagram.setResourceAmount(resourceAmount);
+        diagram.setCheckpointPath(frame.at("/checkpoint/path").asText(""));
+        JsonNode snapshotCheckpoint = frame.at("/checkpoint");
+        if (snapshotCheckpoint.has("explicitEnabled")) {
+            diagram.setCheckpointEnabled(
+                    snapshotCheckpoint.path("explicitEnabled").asBoolean(false) ? 1 : 0);
+        } else if (snapshotCheckpoint.has("enabled")) {
+            diagram.setCheckpointEnabled(
+                    snapshotCheckpoint.path("enabled").asBoolean(false) ? 1 : 0);
+        } else {
+            diagram.setCheckpointEnabled(
+                    DPUtil.empty(snapshotCheckpoint.path("path").asText("")) ? 0 : 1);
+        }
+        diagram.setCheckpointMode(checkpointMode(frame.at("/checkpoint/mode").asText("")));
+        diagram.setCheckpointInterval(frame.at("/checkpoint/interval").asInt(0));
+        diagram.setCheckpointTimeout(checkpointInt(frame, "timeout", 600000, 1000));
+        diagram.setCheckpointMinPause(checkpointInt(frame, "minPause", 0, 0));
+        diagram.setCheckpointMaxConcurrent(checkpointInt(frame, "maxConcurrent", 1, 1));
+        diagram.setCheckpointTolerableFailures(
+                checkpointInt(frame, "tolerableFailures", 0, 0));
+        diagram.setCheckpointRetention(frame.at("/checkpoint/retention").asText(""));
+        diagram.setCheckpointUnaligned(frame.at("/checkpoint/unaligned").asBoolean(false) ? 1 : 0);
+        diagram.setCheckpointMaxRetained(checkpointInt(frame, "maxRetained", 1, 1));
+        diagram.setCheckpointIntervalDuringBacklog(
+                checkpointInt(frame, "intervalDuringBacklog", 0, 0));
+        writeCheckpoint(frame, diagram);
+        diagram.setAutoRecover(null != current ? current.getAutoRecover() : source.getAutoRecover());
+        diagram.setMaxRetry(null != current ? current.getMaxRetry() : 0);
+
+        frame.remove("diagramUrl");
+        frame.remove("debug");
+        frame.remove("debugLimit");
+        frame.remove("requestId");
+        frame.remove("remoteName");
+        frame.put("name", source.getName());
+        frame.set("cluster", clusterNode(cluster, source.getEngine(), resourceAmount));
+        frame.put("clusterId", clusterId);
+        JsonNode data = input.containsKey("data") ? DPUtil.toJSON(input.get("data"))
+                : DPUtil.parseJSON(source.getData());
+        frame.set("data", null == data || data.isNull() ? DPUtil.objectNode() : data);
+        String checkpointPath = DPUtil.trim(input.get("checkpointPath") == null
+                ? source.getCheckpointPath() : DPUtil.parseString(input.get("checkpointPath")));
+        ObjectNode recovery = frame.withObject("recovery");
+        recovery.put("fromJobId", source.getId());
+        if (!DPUtil.empty(checkpointPath)) {
+            recovery.put("savepointPath", checkpointPath);
+        }
+
+        int uid = null == request ? 0 : rbacUid(request);
+        Deployment deployment = deploymentService.find(diagram.getId(), clusterId);
+        Map<String, Object> conflict = deploymentConflict(deployment);
+        if (null != conflict) return conflict;
+        deployment = deploymentService.prepare(diagram, cluster, uid);
+        ObjectNode executionFrame = frame.deepCopy();
+        String datasourceError = resolveDatasources(executionFrame);
+        if (!DPUtil.empty(datasourceError)) return ApiUtil.result(1003, datasourceError, sourceJobId);
+        String ontologyError = resolveOntologies(executionFrame);
+        if (!DPUtil.empty(ontologyError)) return ApiUtil.result(1003, ontologyError, sourceJobId);
+        String jarError = resolveJars(executionFrame, jarDebugExpire);
+        if (!DPUtil.empty(jarError)) return ApiUtil.result(1003, jarError, sourceJobId);
+        String excelError = resolveExcelFiles(executionFrame, excelRuntimeExpire);
+        if (!DPUtil.empty(excelError)) return ApiUtil.result(1003, excelError, sourceJobId);
+
+        int attemptNo = null == deployment
+                ? Math.max(1, null == source.getAttemptNo() ? 1 : source.getAttemptNo() + 1)
+                : deploymentService.nextAttempt(deployment.getId());
+        Job job = jobService.create(diagram, cluster, triggerType, frame.at("/data"), frame,
+                uid, null == deployment ? null : deployment.getId(), attemptNo, source.getId());
+        deploymentService.bind(deployment, job);
+        prepareRemoteSubmission(job, executionFrame);
+        Map<String, Object> options = new HashMap<>();
+        options.put("restored", true);
+        options.put("sourceJobId", source.getId());
+        Map<String, Object> result = submit(job, diagram, executionFrame, triggerType);
+        result.putAll(options);
+        return result;
+    }
+
+    private Map<String, Object> deploymentConflict(Deployment deployment) {
+        if (null == deployment || null == deployment.getActiveJobId()
+                || deployment.getActiveJobId() < 1) return null;
+        Job active = jobService.info(deployment.getActiveJobId());
+        if (null == active || !jobService.isActive(active.getState())) return null;
+        return ApiUtil.result(1009,
+                String.format("部署[%s]仍有活动运行 #%d（%s），请先取消或等待其结束",
+                        deployment.getName(), active.getId(), active.getState()),
+                active.getId());
+    }
+
+    private void prepareRemoteSubmission(Job job, ObjectNode frame) {
+        if (null == job || null == frame) return;
+        String suffix = "#" + job.getId();
+        if (null != job.getAttemptNo()) suffix += "-" + job.getAttemptNo();
+        String name = DPUtil.parseString(job.getName());
+        frame.put("remoteName", name + " " + suffix);
+        frame.put("submissionId", DPUtil.parseString(job.getRequestId()));
+        frame.put("attemptId", job.getId());
     }
 
     private int rbacUid(HttpServletRequest request) {
@@ -1070,6 +1352,8 @@ public class DAGService extends ServiceBase {
         ObjectNode result = DPUtil.objectNode();
         result.put("id", diagram.getId()).put("name", diagram.getName());
         result.put("engine", diagram.getEngine()).put("model", diagram.getModel());
+        result.put("resourceAmount", null == diagram.getResourceAmount() ? 0 : Math.max(0, diagram.getResourceAmount()));
+        writeCheckpoint(result, diagram);
         JsonNode content = DPUtil.parseJSON(diagram.getContent());
         if (null == content || !content.isObject()) content = DPUtil.objectNode();
         ArrayNode nodes = result.putArray("nodes");
@@ -1139,6 +1423,53 @@ public class DAGService extends ServiceBase {
         result.replace("jars", jars);
         if (null != cached) cached.replace(sid, result);
         return result;
+    }
+
+    private void writeCheckpoint(ObjectNode target, Diagram diagram) {
+        ObjectNode checkpoint = target.withObject("checkpoint");
+        String checkpointPath = DPUtil.trim(diagram.getCheckpointPath());
+        boolean explicitEnabled = null == diagram.getCheckpointEnabled()
+                ? !DPUtil.empty(checkpointPath)
+                : 1 == diagram.getCheckpointEnabled();
+        checkpoint.put("enabled", explicitEnabled);
+        checkpoint.put("explicitEnabled", explicitEnabled);
+        checkpoint.put("mode", checkpointMode(diagram.getCheckpointMode()));
+        checkpoint.put("path", checkpointPath);
+        int interval = positive(diagram.getCheckpointInterval(), 60000, 1000);
+        checkpoint.put("interval", interval);
+        checkpoint.put("timeout", positive(diagram.getCheckpointTimeout(), 600000, 1000));
+        int minPause = positive(diagram.getCheckpointMinPause(), 0, 0);
+        int maxConcurrent = positive(diagram.getCheckpointMaxConcurrent(), 1, 1);
+        if (minPause > 0) maxConcurrent = 1;
+        checkpoint.put("minPause", minPause);
+        checkpoint.put("maxConcurrent", maxConcurrent);
+        checkpoint.put("tolerableFailures",
+                positive(diagram.getCheckpointTolerableFailures(), 0, 0));
+        String retention = DPUtil.trim(diagram.getCheckpointRetention());
+        checkpoint.put("retention", DPUtil.empty(retention)
+                ? "RETAIN_ON_CANCELLATION" : retention);
+        checkpoint.put("unaligned", null != diagram.getCheckpointUnaligned()
+                && 1 == diagram.getCheckpointUnaligned());
+        checkpoint.put("maxRetained", positive(diagram.getCheckpointMaxRetained(), 1, 1));
+        int backlogInterval = positive(
+                diagram.getCheckpointIntervalDuringBacklog(), 0, 0);
+        if (backlogInterval > 0 && backlogInterval < interval) backlogInterval = interval;
+        checkpoint.put("intervalDuringBacklog", backlogInterval);
+    }
+
+    private int checkpointInt(JsonNode frame, String field, int fallback, int min) {
+        int value = frame.at("/checkpoint/" + field).asInt(0);
+        return positive(value, fallback, min);
+    }
+
+    private int positive(Integer value, int fallback, int min) {
+        if (null == value) return fallback;
+        return Math.max(min, value);
+    }
+
+    private String checkpointMode(String value) {
+        return "AT_LEAST_ONCE".equalsIgnoreCase(DPUtil.trim(value))
+                ? "AT_LEAST_ONCE" : "EXACTLY_ONCE";
     }
 
 }

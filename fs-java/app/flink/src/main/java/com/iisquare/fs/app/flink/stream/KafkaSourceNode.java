@@ -31,7 +31,9 @@ public class KafkaSourceNode extends AbstractKafkaSource<DataStream<JsonNode>> {
         FlinkRunner runner = runner(FlinkRunner.class);
         String group = options.at("/groupId").asText();
         if (DPUtil.empty(group)) group = options.at("/group").asText();
-        if (DPUtil.empty(group)) group = getClass().getSimpleName();
+        if (DPUtil.empty(group)) {
+            group = "fs-bi-cluster-" + runner.diagram().at("/clusterId").asInt(0) + "-" + getId();
+        }
         String servers = options.at("/servers").asText();
         if (DPUtil.empty(servers)) servers = options.at("/bootstrap").asText();
         if (DPUtil.empty(servers)) throw new IllegalArgumentException("Kafka读取节点未配置服务地址");
@@ -56,6 +58,15 @@ public class KafkaSourceNode extends AbstractKafkaSource<DataStream<JsonNode>> {
         String commitInterval = options.at("/commitInterval").asText();
         if (!DPUtil.empty(commitInterval)) builder.setProperty("auto.commit.interval.ms", commitInterval);
         kafkaProperties(builder);
+        if (!runner.isBatch()) {
+            String commitMode = options.path("commitMode").asText("");
+            if ("CHECKPOINT".equalsIgnoreCase(commitMode)
+                    && !runner.diagram().at("/checkpoint/enabled").asBoolean(false)) {
+                throw new IllegalArgumentException(
+                        "Kafka 提交策略为 CHECKPOINT 时必须先启用任务级检查点");
+            }
+            configureCommit(builder, options);
+        }
         String zookeeper = options.at("/zookeeper").asText();
         if (!DPUtil.empty(zookeeper)) {
             // Flink 2.x的新版Kafka连接器不再使用zookeeper配置
@@ -65,6 +76,40 @@ public class KafkaSourceNode extends AbstractKafkaSource<DataStream<JsonNode>> {
                 .fromSource(builder.build(), WatermarkStrategy.noWatermarks(), getClass().getSimpleName())
                 .setParallelism(parallelism);
         return source;
+    }
+
+    /**
+     * Kafka 节点的消费组提交策略独立于其他 Source 和检查点目录。
+     *
+     * AUTO 使用 Kafka 客户端自动提交并关闭 checkpoint 提交；
+     * CHECKPOINT 在 checkpoint 成功后提交；NONE 不提交消费组位移。
+     * 未配置 commitMode 的历史节点继续使用 connector 默认行为。
+     */
+    static void configureCommit(KafkaSourceBuilder<?> builder, JsonNode options) {
+        if (null == options) return;
+        String mode = DPUtil.trim(options.path("commitMode").asText("")).toUpperCase();
+        if (DPUtil.empty(mode) && options.has("autoCommit")) {
+            mode = options.path("autoCommit").asBoolean(false) ? "AUTO" : "CHECKPOINT";
+        }
+        if (DPUtil.empty(mode)) return;
+        switch (mode) {
+            case "AUTO": {
+                int interval = options.path("autoCommitInterval").asInt(5000);
+                if (interval < 1000) interval = 5000;
+                builder.setProperty("enable.auto.commit", "true");
+                builder.setProperty("auto.commit.interval.ms", String.valueOf(interval));
+                builder.setProperty("commit.offsets.on.checkpoint", "false");
+                break;
+            }
+            case "NONE":
+                builder.setProperty("enable.auto.commit", "false");
+                builder.setProperty("commit.offsets.on.checkpoint", "false");
+                break;
+            default:
+                builder.setProperty("enable.auto.commit", "false");
+                builder.setProperty("commit.offsets.on.checkpoint", "true");
+                break;
+        }
     }
 
     private void kafkaProperties(KafkaSourceBuilder<JsonNode> builder) {

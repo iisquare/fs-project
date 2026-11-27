@@ -134,7 +134,7 @@ onMounted(() => {
           <el-option v-for="(value, key) in config.status" :key="key" :label="value" :value="key" />
         </el-select>
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" :loading="loading" @click="refresh(true, false)">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

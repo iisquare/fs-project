@@ -21,6 +21,15 @@ const columns = ref([
   { prop: 'engineText', label: '计算引擎' },
   { prop: 'modelText', label: '处理模式' },
   { prop: 'clusterIdName', label: '计算集群', formatter: (row: any) => row.clusterIdName || '本地执行' },
+  {
+    prop: 'resourceAmount',
+    label: '申请资源',
+    formatter: (row: any) => {
+      const amount = Math.max(0, Number(row.resourceAmount) || 0)
+      if (!amount) return '引擎默认'
+      return `${amount} ${row.engine === 'flink' ? 'Slot' : 'Core'}`
+    },
+  },
   { prop: 'expression', label: 'Cron表达式', formatter: (row: any) => row.schedule ? (row.expression || '暂无') : '未启用' },
   { prop: 'sort', label: '排序' },
   { prop: 'statusText', label: '状态' },
@@ -103,7 +112,7 @@ const handleDelete = () => {
           <el-option v-for="(value, key) in config.models" :key="key" :value="key" :label="value" />
         </el-select>
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

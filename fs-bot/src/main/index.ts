@@ -81,6 +81,7 @@ import type {
   WorkspaceWriteRequest,
   WorkspaceRenameRequest,
   WorkspaceProjectRequest,
+  WorkspaceClassifyRequest,
   WorkspaceSearchRequest,
   WorkspaceReplaceRequest,
   WorkspaceCommandRequest,
@@ -1732,6 +1733,11 @@ app.whenReady().then(async () => {
   /** 工作区文件清单与文本检索：只覆盖项目已声明的目录（检索由文件工具的 search 动作使用） */
   ipcMain.handle('workspace:files', (_event, request: WorkspaceProjectRequest) => {
     return workspace.files(request.projectId)
+  })
+
+  /** 交付清单过滤目录：按当前磁盘类型判定，历史消息与新消息走同一套口径 */
+  ipcMain.handle('workspace:classify', (_event, request: WorkspaceClassifyRequest) => {
+    return workspace.classify(request.projectId, request.paths)
   })
 
   ipcMain.handle('workspace:search', (_event, request: WorkspaceSearchRequest) => {

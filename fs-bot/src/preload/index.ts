@@ -217,6 +217,9 @@ const ipc = {
       ipcRenderer.invoke('workspace:remove', { projectId, path, conversationId }),
     // 清单与检索：只覆盖项目已声明的目录（检索由文件工具的 search 动作使用）
     files: (projectId: string) => ipcRenderer.invoke('workspace:files', { projectId }),
+    // 交付清单按当前磁盘类型过滤目录（历史消息也适用，只判断类型、不读内容）
+    classify: (projectId: string, paths: string[]) =>
+      ipcRenderer.invoke('workspace:classify', { projectId, paths }),
     search: (projectId: string, keyword: string) =>
       ipcRenderer.invoke('workspace:search', { projectId, keyword }),
     // 文本替换：在指定行范围内把 find 换成新文（行尾与编码保真、唯一性判定都在主进程）

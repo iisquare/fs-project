@@ -70,11 +70,21 @@ public class DAGUtil {
      */
     @SuppressWarnings("unchecked")
     public static Map<String, Class<? extends DAGNode<?>>> scanNodes(String... packages) throws ClassNotFoundException {
+        return scanNodes(Thread.currentThread().getContextClassLoader(), packages);
+    }
+
+    /**
+     * 使用指定类加载器扫描节点。Spark 作业 JAR 由 user classloader 加载，
+     * 不能依赖驱动线程的上下文类加载器或框架类加载器。
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, Class<? extends DAGNode<?>>> scanNodes(
+            ClassLoader loader, String... packages) throws ClassNotFoundException {
         Map<String, Class<? extends DAGNode<?>>> nodes = new LinkedHashMap<>();
         for (String pkg : packages) {
-            List<String> list = ReflectUtil.getClassName(pkg);
+            List<String> list = ReflectUtil.getClassName(pkg, true, loader);
             for (String item : list) {
-                Class<?> cls = Class.forName(item);
+                Class<?> cls = loadClass(item, loader);
                 if (!DAGNode.class.isAssignableFrom(cls)) continue;
                 String name = cls.getSimpleName();
                 if (!name.endsWith("Node")) continue;
@@ -83,6 +93,29 @@ public class DAGUtil {
             }
         }
         return nodes;
+    }
+
+    /**
+     * Spark 的作业 JAR 通常由 user classloader 加载，而框架依赖可能由父类加载器加载。
+     * 优先使用线程上下文类加载器，确保扫描到的节点类能够从作业 JAR 中加载。
+     */
+    private static Class<?> loadClass(String className, ClassLoader loader) throws ClassNotFoundException {
+        if (null != loader) {
+            try {
+                return Class.forName(className, true, loader);
+            } catch (ClassNotFoundException ignored) {
+                // 回退到上下文或框架类加载器，兼容普通 JVM 与 IDE 运行。
+            }
+        }
+        ClassLoader contextLoader = Thread.currentThread().getContextClassLoader();
+        if (null != contextLoader && contextLoader != loader) {
+            try {
+                return Class.forName(className, true, contextLoader);
+            } catch (ClassNotFoundException ignored) {
+                // 继续回退到框架类加载器。
+            }
+        }
+        return Class.forName(className);
     }
 
     public static String loadFromUrl(String url) throws IOException {

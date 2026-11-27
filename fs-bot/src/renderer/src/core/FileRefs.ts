@@ -233,17 +233,34 @@ function fileOpResultPath(action: string, result: unknown): string {
   return matched ? filePathArg(matched[1]) : ''
 }
 
+/** 结构化返回值自己带了类型时，优先信它；认不出来再用路径末尾分隔符兜底 */
+function declaredDirectory(value: Record<string, unknown>): boolean | undefined {
+  for (const key of ['dir', 'directory', 'isDirectory', 'is_directory']) {
+    if ('boolean' === typeof value[key]) return value[key] as boolean
+  }
+  const type = String(value.type ?? value.kind ?? '').toLowerCase()
+  if (/^(?:dir|directory|folder)$/.test(type)) return true
+  if (/^(?:file|document)$/.test(type)) return false
+  return undefined
+}
+
 /** 按键名在 JSON 里递归找字符串值（数组也走一遍），最多下探四层 */
-function collect(value: unknown, keys: RegExp, hit: (text: string) => void, depth = 0): void {
+function collect(
+  value: unknown,
+  keys: RegExp,
+  hit: (text: string, dir?: boolean) => void,
+  depth = 0
+): void {
   if (depth > 4 || !value) return
   if (Array.isArray(value)) {
     value.forEach((item) => collect(item, keys, hit, depth + 1))
     return
   }
   if ('object' !== typeof value) return
+  const dir = declaredDirectory(value as Record<string, unknown>)
   Object.entries(value as Record<string, unknown>).forEach(([key, item]) => {
     if ('string' === typeof item) {
-      if (keys.test(key)) hit(item)
+      if (keys.test(key)) hit(item, dir)
       return
     }
     collect(item, keys, hit, depth + 1)
@@ -263,7 +280,7 @@ function collectRefs(call: ChatToolCall, deliveredOnly: boolean): ChatFileRef[] 
   const seen = new Set<string>()
   const push = (
     path: unknown,
-    dir = false,
+    dir = /[\\/]$/.test(String(path ?? '').trim()),
     source?: ChatFileRef['source'],
     from?: string
   ): void => {
@@ -313,7 +330,7 @@ function collectRefs(call: ChatToolCall, deliveredOnly: boolean): ChatFileRef[] 
 
   const result = parseJson(call?.result)
   if (result) {
-    collect(result, PATH_ARG_KEYS, (text) => push(pathLike(text)))
+    collect(result, PATH_ARG_KEYS, (text, dir) => push(pathLike(text), dir))
     collect(result, URL_KEYS, pushUrl)
   } else if (!isFileOp) {
     // 返回不是 JSON：从文案里捡本机绝对路径（文件工具的返回不含路径，跳过免得与参数重复）
@@ -369,6 +386,8 @@ export function deliveredTimeline(messages: ChatMessage[]): DeliveredEntry[] {
     for (const round of message?.rounds ?? []) {
       for (const call of round?.calls ?? []) {
         for (const ref of deliveredRefsOf(call)) {
+          // 「交付文件」只列文件；目录即使被工具返回识别出来，也不进入交付清单
+          if (ref.dir) continue
           const key = deliveryKey(ref)
           if (!key) continue
           // 移动：旧路径不再是交付物（同一个文件已经在新的位置上了）

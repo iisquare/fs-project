@@ -132,7 +132,7 @@ const handleDelete = () => {
       <form-search-item label="名称" prop="name">
         <el-input v-model="filters.name" clearable />
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
         <button-advanced v-model="filters.advanced" />

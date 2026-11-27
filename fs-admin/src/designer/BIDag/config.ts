@@ -18,7 +18,8 @@ const payload = (options: any = {}) => () => ({ parallelism: 1, kvConfigPrefix: 
  *
  * 约定（与后端节点注册表保持一致）：
  * - spark：batch 与 stream 是两套实现，按实际存在的实现标注；
- * - flink：流批共用 DataStream API，数据源/转换按所属模式标注，输出节点（sink）两种模式均可用；
+ * - flink：流批共用 DataStream API，数据源/转换按所属模式标注；
+ * - 所有数据写入节点（sink）均完整支持 Spark/Flink 的 batch 与 stream；
  * - 未列出的引擎或模式会在组件面板中置灰，不可拖入画布。
  */
 const directionOf = (type: string) => {
@@ -35,13 +36,14 @@ const widget = (type: string, label: string, title: string, icon: string, suppor
 /** 节点级配置引导，属性面板在参数上方展示 */
 export const nodeGuides: any = {
   ExcelSource: {
-    summary: '读取本地或 Hadoop 文件系统中的 Excel，转换为 Spark Dataset。',
+    summary: '读取文件服务、本地或 Hadoop 文件系统中的 Excel，转换为 Spark Dataset。',
     points: [
+      '可以上传 Excel 到文件服务，或从历史文件中选择；流程只保存文件标识，运行时自动生成远程访问链接。',
       '文件路径支持 file://、HDFS、S3 等 Spark 可识别的 Hadoop FileSystem 地址。',
       '工作表地址使用 Excel 名称加感叹号的形式，例如 \'Sheet1\'!；留空时读取第一个工作表。',
       'Excel 由 Driver 读取，适合配置导入、调试和中小规模数据；超大文件建议先转换为 Parquet 或 CSV。',
     ],
-    example: '示例：path = file:///data/input.xlsx，worksheet = \'Sheet1\'!',
+    example: '示例：选择文件存储中的 input.xlsx；未选择文件时可填写 path = file:///data/input.xlsx',
   },
   FilterTransform: {
     summary: '保留满足条件的记录。条件只作用于一个字段，多个条件请串联多个过滤节点，或使用 SQL 节点。',
@@ -59,6 +61,44 @@ export const nodeGuides: any = {
       'Spark 与 Flink 的流处理和批处理均可使用。',
     ],
     example: '示例：两个 Kafka 读取节点同时连接到数据合并节点。',
+  },
+  KafkaSource: {
+    summary: '从 Kafka 读取 JSON 消息。消费组和提交策略由 Kafka 节点独立配置，不受其他 Kafka/CDC 节点影响。',
+    points: [
+      'CHECKPOINT：Flink 检查点成功后提交消费组位移，适合与检查点恢复配合。',
+      'AUTO：Kafka 客户端按本节点间隔自动提交，同时关闭 checkpoint offset 提交。',
+      'NONE：Flink 内部仍保存 offset 用于状态恢复，但不向 Kafka 消费组提交。',
+      '若希望新提交从消费组已提交位移开始，请把起始位置设为 committed；没有有效提交记录时任务可能启动失败。',
+      'Spark 仍由 Structured Streaming checkpoint 管理消费位置，本组参数只在 Flink 引擎显示。',
+    ],
+    example: '读取位置选择 committed；消费组提交策略和间隔直接在当前 Kafka 节点配置。',
+  },
+  MySQLCapture: {
+    summary: '通过 MySQL Binlog 捕获数据变更，启动位置和提交进度按当前 CDC 节点独立管理。',
+    points: [
+      '同一 MySQL 实例上的多个 CDC 任务必须使用不同 serverId，否则会发生 Binlog 读取冲突。',
+      'startup 只影响首次启动位置；增量运行后的恢复位置主要随 Flink checkpoint 保存。',
+      '需要跨作业恢复时，应在流程属性中配置持久化检查点目录；无检查点不能保证从上次进度续跑。',
+    ],
+    example: '示例：startup=latest，serverId 使用实例内唯一值，并启用持久化检查点。',
+  },
+  PostgreSQLCapture: {
+    summary: '通过 PostgreSQL 逻辑复制捕获变更，复制槽和启动位置属于当前节点独立配置。',
+    points: [
+      'slotName 由当前任务独占；多个任务复用同名 slot 会互相抢占。',
+      'checkpoint 完成会推进 logical replication LSN；长期无 checkpoint 可能造成服务端 WAL 堆积。',
+      '需要跨作业恢复时必须使用持久化检查点，并确保复制槽未被其他任务删除或重建。',
+    ],
+    example: '示例：为任务设置唯一 slotName，pgoutput，并配置持久化检查点。',
+  },
+  MongoCapture: {
+    summary: '通过 MongoDB Change Stream 捕获变更，启动模式和 resume token 进度属于当前节点独立配置。',
+    points: [
+      'startup 控制首次启动；后续 resume token 主要依赖 Flink checkpoint 状态。',
+      'copyExisting 只控制是否复制存量数据，不会替代 checkpoint。',
+      '需要跨作业恢复时应配置持久化检查点目录，并确保 Change Stream 历史记录仍在保留范围内。',
+    ],
+    example: '示例：startup=latest，copyExisting=false，并配置持久化检查点。',
   },
   ConvertTransform: {
     summary: '每条映射把来源字段写入目标字段，可选择是否保留原有字段。目标字段会排在输出前面。',
@@ -102,6 +142,15 @@ export const nodeGuides: any = {
       '该节点只在批处理模式开放。',
     ],
   },
+  Neo4jSink: {
+    summary: '通过 Cypher 批量写入 Neo4j，当前批次数据通过 $rows 参数传入。',
+    points: [
+      '默认语句会为每条记录创建 Record 节点，正式使用时建议按业务主键改为 MERGE，避免重复写入。',
+      '语句必须使用 $rows 接收当前批次，例如：UNWIND $rows AS row MERGE (n:Person {id: row.id}) SET n += row。',
+      '必填字段用于在写入前检查上游列；允许写入字段为空时保留全部列。',
+    ],
+    example: '示例：UNWIND $rows AS row MERGE (n:Person {id: row.id}) SET n += row',
+  },
 }
 
 /** 节点参数编辑字段，Property.vue 依据节点类型渲染 */
@@ -110,7 +159,7 @@ export const fields: any = {
     {
       key: 'path', label: 'Excel文件', component: 'textarea',
       autosize: { minRows: 1, maxRows: 4 },
-      placeholder: 'file:///data/input.xlsx 或 hdfs:///data/input.xlsx',
+      placeholder: '未选择文件存储时，可填写 file:///data/input.xlsx 或 hdfs:///data/input.xlsx',
     },
     {
       key: 'dataAddress', label: '工作表', placeholder: "'Sheet1'!",
@@ -136,7 +185,7 @@ export const fields: any = {
   ],
   JDBCSource: [
     {
-      key: 'datasourceId', label: '数据源', component: 'datasource', datasourceTypes: ['mysql', 'doris', 'postgresql'],
+      key: 'datasourceId', label: '数据源', component: 'datasource', datasourceTypes: ['mysql', 'doris', 'postgresql', 'dameng'],
       placeholder: '输入名称检索数据源', clearOptions: ['url', 'driver', 'username', 'password'],
     },
     {
@@ -191,10 +240,46 @@ export const fields: any = {
       clearOptions: ['servers', 'bootstrap', 'securityProtocol', 'saslMechanism', 'saslJaasConfig', 'consumerProperties'],
     },
     { key: 'topic', label: '主题', component: 'resource', resourceLabel: '主题' },
-    { key: 'groupId', label: '消费组' },
-    { key: 'offset', label: '起始位置(简)', component: 'select', options: ['latest', 'earliest'] },
-    { key: 'startingOffsets', label: '起始位置(高级)', placeholder: 'earliest / latest / {"topic":{"0":100}}' },
-    { key: 'endingOffsets', label: '批量结束位置', placeholder: 'latest / {"topic":{"0":200}}' },
+    {
+      key: 'groupId', label: '消费组',
+      help: '生产环境建议显式设置；留空时 Flink 会按流程、集群和节点生成稳定的默认消费组。',
+    },
+    {
+      key: 'offset', label: '起始位置(简)', component: 'select', engines: ['flink'],
+      options: ['latest', 'earliest', 'committed'],
+    },
+    {
+      key: 'offset', label: '起始位置(简)', component: 'select', engines: ['spark'],
+      options: ['latest', 'earliest'],
+    },
+    {
+      key: 'startingOffsets', label: '起始位置(高级)', engines: ['flink'],
+      placeholder: 'earliest / latest / committed / timestamp:毫秒 / {"topic":{"0":100}}',
+    },
+    {
+      key: 'startingOffsets', label: '起始位置(高级)', engines: ['spark'],
+      placeholder: 'earliest / latest / {"topic":{"0":100}}',
+    },
+    {
+      key: 'commitMode', label: '消费组提交策略', component: 'select',
+      engines: ['flink'], models: ['stream'],
+      options: [
+        { value: 'CHECKPOINT', label: '检查点成功后提交' },
+        { value: 'AUTO', label: 'Kafka 自动提交' },
+        { value: 'NONE', label: '不提交消费组位移' },
+      ],
+      help: '只控制当前 Kafka Source；CHECKPOINT 模式要求任务级检查点已启用。',
+    },
+    {
+      key: 'autoCommitInterval', label: '自动提交间隔(ms)', component: 'number',
+      engines: ['flink'], models: ['stream'],
+      placeholder: '默认 5000', showIf: (options: any) => options.commitMode === 'AUTO',
+      help: '仅在 Kafka 自动提交模式生效，最小按 5000ms 处理。',
+    },
+    {
+      key: 'endingOffsets', label: '批量结束位置', models: ['batch'],
+      placeholder: 'latest / {"topic":{"0":200}}',
+    },
   ],
   MySQLCapture: [
     {
@@ -364,14 +449,18 @@ export const fields: any = {
     },
   ],
   JSONStringifyTransform: [
-    { key: 'fields', label: '字段列表', component: 'json' },
+    {
+      key: 'fields', label: '字段列表', component: 'json',
+      placeholder: '["id","name"]；留空表示输出全部字段',
+      help: '填写字段名数组；也兼容 id,name 这样的英文逗号分隔文本。',
+    },
   ],
   ConsoleSink: [
     { key: 'echoConfig', label: '输出配置', component: 'switch' },
   ],
   JDBCSink: [
     {
-      key: 'datasourceId', label: '数据源', component: 'datasource', datasourceTypes: ['mysql', 'doris', 'postgresql'],
+      key: 'datasourceId', label: '数据源', component: 'datasource', datasourceTypes: ['mysql', 'doris', 'postgresql', 'dameng'],
       placeholder: '输入名称检索数据源', clearOptions: ['url', 'driver', 'username', 'password'],
     },
     { key: 'table', label: '目标表', component: 'resource', resourceLabel: '表名', placeholder: 'schema.table' },
@@ -393,6 +482,13 @@ export const fields: any = {
       key: 'collection', label: '集合', component: 'resource', resourceLabel: '集合',
       resourceDatabaseField: 'database', resourceDatabaseFilter: true,
     },
+    {
+      key: 'operationType', label: '写入操作', component: 'select',
+      options: ['replace', 'insert', 'update'],
+      help: 'update/replace 通常需要 idFieldList；批量大小控制每次提交的记录数。',
+    },
+    { key: 'idFieldList', label: '主键字段', placeholder: '多个字段用英文逗号分隔' },
+    { key: 'batchSize', label: '批大小', component: 'number' },
   ],
   Neo4jSink: [
     {
@@ -402,8 +498,11 @@ export const fields: any = {
     {
       key: 'cypher', label: '写入Cypher', component: 'textarea',
       placeholder: 'UNWIND $rows AS row\nMERGE (n:Person {id: row.id})\nSET n += row',
+      help: '必须使用 $rows 接收当前批次；默认创建语句可按业务主键改为 MERGE。',
     },
     { key: 'batchSize', label: '批大小', component: 'number' },
+    { key: 'requiredFields', label: '必填字段', component: 'json', placeholder: '["id","name"]' },
+    { key: 'allowedFields', label: '允许写入字段', component: 'json', placeholder: '["id","name","status"]' },
   ],
   OntologySource: [
     {
@@ -432,9 +531,18 @@ export const fields: any = {
       placeholder: '输入名称检索数据源', clearOptions: ['nodes', 'servers', 'username', 'password'],
     },
     { key: 'collection', label: '索引', component: 'resource', resourceLabel: '索引' },
+    { key: 'tableField', label: '动态索引字段', engines: ['flink'], placeholder: '消息JSON中的字段名' },
     { key: 'idField', label: '主键字段' },
-    { key: 'mode', label: '写入模式', component: 'select', options: ['index', 'create', 'update', 'upsert'] },
+    {
+      key: 'mode', label: '写入模式', component: 'select',
+      options: ['index', 'create', 'update', 'upsert'],
+      help: 'create/update/upsert 必须填写主键字段；index 可按主键覆盖或自动生成文档 ID。',
+    },
     { key: 'batchSize', label: '批大小', component: 'number' },
+    {
+      key: 'flushInterval', label: '刷新间隔(ms)', component: 'number', engines: ['flink'],
+      placeholder: '0 使用连接器默认值',
+    },
   ],
   KafkaSink: [
     {
@@ -443,11 +551,18 @@ export const fields: any = {
       clearOptions: ['servers', 'bootstrap', 'securityProtocol', 'saslMechanism', 'saslJaasConfig', 'producerProperties'],
     },
     { key: 'topic', label: '主题', component: 'resource', resourceLabel: '主题' },
-    { key: 'checkpoint', label: 'Spark流检查点', placeholder: '留空自动按节点名生成' },
+    {
+      key: 'checkpoint', label: 'Spark流检查点', engines: ['spark'], models: ['stream'],
+      placeholder: '留空自动按流程、集群和节点生成',
+    },
     { key: 'topicKey', label: '动态主题字段', placeholder: '消息JSON中的字段名（Spark/Flink）' },
-    { key: 'partitionKey', label: '动态分区字段', placeholder: '消息JSON中的字段名（Flink）' },
+    { key: 'partitionKey', label: '动态分区字段', engines: ['flink'], placeholder: '消息JSON中的字段名' },
     { key: 'messageField', label: '消息字段', placeholder: '默认读取 message' },
-    { key: 'semantic', label: 'Flink投递语义', component: 'select', options: ['NONE', 'AT_LEAST_ONCE', 'EXACTLY_ONCE'] },
+    {
+      key: 'semantic', label: 'Flink投递语义', component: 'select',
+      engines: ['flink'], models: ['stream'], options: ['NONE', 'AT_LEAST_ONCE', 'EXACTLY_ONCE'],
+      help: 'EXACTLY_ONCE 要求任务启用检查点且检查点语义同样为 EXACTLY_ONCE。',
+    },
   ],
   APIConfig: [
     { key: 'url', label: '接口地址' },
@@ -521,7 +636,8 @@ const widgets = [{
       datasourceId: undefined, ontologyId: undefined, entityLabel: '', filters: {}, orderField: '', orderDirection: 'ASC', limit: 1000,
     }),
     widget('KafkaSource', 'Kafka读取', 'Kafka流式或指定区间批量读取', 'basic.kafka', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
-      datasourceId: undefined, topic: '', groupId: '', offset: 'latest', startingOffsets: '', endingOffsets: 'latest',
+      datasourceId: undefined, topic: '', groupId: '', offset: 'latest', startingOffsets: '',
+      commitMode: 'CHECKPOINT', autoCommitInterval: 5000, endingOffsets: 'latest',
     }),
     widget('MySQLCapture', 'MySQL CDC', 'MySQL Binlog变更捕获', 'basic.mysql', { flink: ['stream'] }, {
       datasourceId: undefined, databaseList: '', tableList: '.*', startup: 'latest', serverId: '',
@@ -583,20 +699,22 @@ const widgets = [{
     widget('ConsoleSink', '控制台输出', '控制台输出', 'flow.sink', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       echoConfig: false,
     }),
-    widget('JDBCSink', '数据库写入', '关系型数据库写入，支持主键 upsert', 'basic.database', { spark: ['batch'] }, {
+    widget('JDBCSink', '数据库写入', '关系型数据库写入，支持主键 upsert', 'basic.database', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       datasourceId: undefined, table: '', mode: 'append', keyFields: '', updateExclude: '', batchSize: 500,
     }),
-    widget('MongoSink', 'MongoDB写入', 'MongoDB写入', 'basic.mongodb', { spark: ['batch'] }, {
+    widget('MongoSink', 'MongoDB写入', 'MongoDB写入', 'basic.mongodb', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       datasourceId: undefined, database: '', collection: '',
+      operationType: 'update', idFieldList: '', batchSize: 1000,
     }),
-    widget('Neo4jSink', 'Neo4j写入', '通过Cypher UNWIND批量写入图数据', 'basic.neo4j', { spark: ['batch'] }, {
-      datasourceId: undefined, cypher: 'UNWIND $rows AS row\nRETURN row', batchSize: 500,
+    widget('Neo4jSink', 'Neo4j写入', '通过Cypher UNWIND批量写入图数据', 'basic.neo4j', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
+      datasourceId: undefined, cypher: 'UNWIND $rows AS row\nCREATE (n:Record)\nSET n += row', batchSize: 500,
+      requiredFields: [], allowedFields: [],
     }),
-    widget('OntologySink', '知识图谱写入', '按本体实体写入Neo4j图数据', 'layout.knowledgeGraph', { spark: ['batch'] }, {
+    widget('OntologySink', '知识图谱写入', '按本体实体写入Neo4j图数据', 'layout.knowledgeGraph', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       datasourceId: undefined, ontologyId: undefined, entityLabel: '', batchSize: 500,
     }),
-    widget('ElasticsearchSink', 'Elasticsearch写入', 'Elasticsearch写入', 'basic.elasticsearch', { spark: ['batch'], flink: ['batch', 'stream'] }, {
-      datasourceId: undefined, collection: '', idField: '', mode: 'index', batchSize: 1000,
+    widget('ElasticsearchSink', 'Elasticsearch写入', 'Elasticsearch写入', 'basic.elasticsearch', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
+      datasourceId: undefined, collection: '', idField: '', mode: 'index', batchSize: 1000, flushInterval: 0,
     }),
     widget('KafkaSink', 'Kafka写入', 'Kafka流式或批量消息写入', 'basic.kafka', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       datasourceId: undefined, topic: '', checkpoint: '', topicKey: '', partitionKey: '',

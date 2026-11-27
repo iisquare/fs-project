@@ -51,6 +51,8 @@ public abstract class DAGRunner implements Serializable {
     public Map<String, DAGNode<?>> items(JsonNode items) {
         Map<String, DAGNode<?>> result = new LinkedHashMap<>();
         if (null == items || !items.isArray()) return result;
+        // 编排级资源申请是节点并行度的硬上限，避免单个节点绕过作业资源限制。
+        int resourceAmount = Math.max(0, diagram.at("/resourceAmount").asInt(0));
         for (JsonNode item : items) {
             String id = item.at("/id").asText();
             if (DPUtil.empty(id)) throw new DAGException("节点缺少id：" + DPUtil.stringify(item));
@@ -65,7 +67,9 @@ public abstract class DAGRunner implements Serializable {
             DAGNode<?> node = newInstance(classType);
             node.setId(id);
             node.setName(item.at("/name").asText(id));
-            node.setParallelism(Math.max(1, item.at("/parallelism").asInt(1)));
+            int parallelism = Math.max(1, item.at("/parallelism").asInt(1));
+            if (resourceAmount > 0) parallelism = Math.min(parallelism, resourceAmount);
+            node.setParallelism(parallelism);
             String kvConfigPrefix = item.at("/kvConfigPrefix").asText();
             if (node instanceof DAGSource) {
                 ((DAGSource<?>) node).setKvConfigPrefix(kvConfigPrefix);

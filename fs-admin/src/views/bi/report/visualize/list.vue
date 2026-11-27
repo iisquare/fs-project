@@ -109,7 +109,7 @@ const handleModel = (scope: any) => {
       <form-search-item label="数据集" prop="datasetId">
         <form-select v-model="filters.datasetId" :callback="DatasetApi.list" placeholder="检索选择数据集" clearable />
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

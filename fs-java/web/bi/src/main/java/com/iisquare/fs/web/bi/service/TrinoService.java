@@ -193,9 +193,14 @@ public class TrinoService extends ServiceBase {
 
     private List<CatalogDefinition> jdbcCatalogDefinitions(Datasource datasource, JsonNode config, JDBCConnector connector) throws Exception {
         String connectorName = trinoConnectorName(datasource.getType());
-        if ("mysql".equals(datasource.getType()) || "doris".equals(datasource.getType())) {
+        if ("mysql".equals(datasource.getType())
+                || "doris".equals(datasource.getType())
+                || "dameng".equals(datasource.getType())) {
             Map<String, String> properties = new LinkedHashMap<>();
-            properties.put("connection-url", connector.baseUrl());
+            String database = config.at("/database").asText("");
+            properties.put("connection-url", "dameng".equals(datasource.getType())
+                    ? connector.url(database)
+                    : connector.baseUrl());
             properties.put("connection-user", config.at("/username").asText());
             properties.put("connection-password", config.at("/password").asText());
             return List.of(new CatalogDefinition(datasource.getName(), connectorName, properties));
@@ -264,6 +269,7 @@ public class TrinoService extends ServiceBase {
         return switch (type) {
             case "mysql", "doris" -> "mysql";
             case "postgresql", "postgres" -> "postgresql";
+            case "dameng" -> "fs_dameng";
             case "mongodb" -> "mongodb";
             case "elasticsearch" -> "elasticsearch";
             default -> type;

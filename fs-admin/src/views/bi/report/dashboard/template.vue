@@ -105,7 +105,7 @@ const handleCreateDashboard = (row: any) => {
       <form-search-item label="名称" prop="name">
         <el-input v-model="filters.name" clearable placeholder="请输入模板名称" />
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" :loading="loading" @click="handleRefresh(true, false)">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

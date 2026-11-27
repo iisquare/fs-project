@@ -191,7 +191,7 @@ const handleClear = (scope: any) => {
       <form-search-item label="请求频率" prop="rateId">
         <form-select v-model="filters.rateId" :callback="RateApi.list" clearable />
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

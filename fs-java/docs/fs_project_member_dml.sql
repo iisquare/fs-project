@@ -207,6 +207,7 @@ INSERT INTO `fs_member_menu` VALUES (186,'Excel','商业智能:数据准备:Exce
 INSERT INTO `fs_member_menu` VALUES (187,'API','商业智能:数据准备:API',31,29,'','/bi/data/api','',0,1,'',1786324591530,1,1786324591530,1);
 INSERT INTO `fs_member_menu` VALUES (188,'SQL查询','商业智能:智能报表:SQL查询',31,37,'','/bi/olap/sql','',0,1,'',1786955197000,1,1786955197000,1);
 INSERT INTO `fs_member_menu` VALUES (189,'RPC日志','服务管理:定时任务:RPC日志',301,104,'','/server/cron/rpcLog','',0,1,'',1788425088935,1,1788425088935,1);
+INSERT INTO `fs_member_menu` VALUES (432,'RPC作业','服务管理:定时任务:RPC作业',301,104,'','/server/cron/rpcJob','',0,1,'',1795603200000,1,1795603200000,1);
 INSERT INTO `fs_member_menu` VALUES (190,'系统配置','商业智能:系统配置',31,0,'Setting','/bi/setting','',0,1,'',1788501072225,1,1788501072225,1);
 INSERT INTO `fs_member_menu` VALUES (191,'服务状态','商业智能:系统配置:服务状态',31,190,'','/bi/setting/state','',0,1,'',1788501093084,1,1788501093084,1);
 INSERT INTO `fs_member_menu` VALUES (192,'数据主题','商业智能:数据准备:数据主题',31,29,'','/bi/data/theme','',0,1,'',1788753600000,1,1788753600000,1);
@@ -653,6 +654,7 @@ INSERT INTO `fs_member_resource` VALUES (495,'添加','智能体:API Key:添加'
 INSERT INTO `fs_member_resource` VALUES (496,'修改','智能体:API Key:修改',308,494,'agent','apiKey','modify',0,1,'',1794556800000,1,1794556800000,1);
 INSERT INTO `fs_member_resource` VALUES (497,'删除','智能体:API Key:删除',308,494,'agent','apiKey','delete',0,1,'',1794556800000,1,1794556800000,1);
 INSERT INTO `fs_member_resource` VALUES (498,'运行','商业智能:数据加工:运行',31,32,'bi','diagram','run',0,1,'提交、调试和重新运行数据加工作业',1795050839000,1,1795050839000,1);
+INSERT INTO `fs_member_resource` VALUES (499,'清理历史','商业智能:作业:清理历史',31,430,'bi','job','delete',0,1,'清理未被管控或恢复链引用的历史运行记录',1795622400000,1,1795622400000,1);
 /*!40000 ALTER TABLE `fs_member_resource` ENABLE KEYS */;
 UNLOCK TABLES;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;

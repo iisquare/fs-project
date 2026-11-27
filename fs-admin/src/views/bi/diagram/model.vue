@@ -16,13 +16,16 @@ import DesignUtil from '@/utils/DesignUtil';
 import DiagramApi from '@/api/bi/DiagramApi';
 import ApiUtil from '@/utils/ApiUtil';
 import ElementUtil from '@/utils/ElementUtil';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import RowDataDetail from '@/views/bi/components/RowDataDetail.vue';
 import ButtonCopy from '@/components/Button/ButtonCopy.vue';
 
 const route = useRoute()
 const router = useRouter()
 const flowRef = ref()
+const fileInputRef = ref<HTMLInputElement>()
+const canUndo = ref(false)
+const canRedo = ref(false)
 const tips: any = ref({ text: '' })
 const activeItem: any = ref({})
 const debugRuns: any = ref([])
@@ -35,19 +38,105 @@ const diagram: any = ref(Object.assign(config.canvas.options(), {
   engine: 'spark',
   model: 'batch',
   clusterId: 0,
+  resourceAmount: 1,
   expression: '',
   schedule: 0,
   notify: {},
   autoRecover: 0,
   maxRetry: 0,
+  checkpointEnabled: 0,
+  checkpointMode: 'EXACTLY_ONCE',
+  checkpointPath: '',
+  checkpointInterval: 60000,
+  checkpointTimeout: 600000,
+  checkpointMinPause: 0,
+  checkpointMaxConcurrent: 1,
+  checkpointTolerableFailures: 0,
+  checkpointRetention: 'RETAIN_ON_CANCELLATION',
+  checkpointUnaligned: 0,
+  checkpointMaxRetained: 1,
+  checkpointIntervalDuringBacklog: 0,
   status: '1',
   sort: 0,
   description: '',
 }))
 
+const diagramName = computed(() => diagram.value.name || '未命名编排')
+const checkpointRetentionOptions = [
+  { value: 'RETAIN_ON_CANCELLATION', label: '取消时保留' },
+  { value: 'DELETE_ON_CANCELLATION', label: '取消时删除' },
+  { value: 'NO_EXTERNALIZED_CHECKPOINTS', label: '不外部化' },
+]
+const checkpointModeOptions = [
+  { value: 'EXACTLY_ONCE', label: 'Exactly-Once（推荐）' },
+  { value: 'AT_LEAST_ONCE', label: 'At-Least-Once' },
+]
+const integerOr = (value: any, fallback: number, min = 0) => {
+  const number = Number(value)
+  return Number.isFinite(number) ? Math.max(min, Math.trunc(number)) : fallback
+}
+const checkpointSettings = (data: any = {}, fallback: any = {}) => {
+  const retention = String(data.checkpointRetention ?? fallback.checkpointRetention
+    ?? 'RETAIN_ON_CANCELLATION').toUpperCase()
+  const mode = String(data.checkpointMode ?? fallback.checkpointMode
+    ?? 'EXACTLY_ONCE').toUpperCase()
+  const checkpointPath = data.checkpointPath ?? fallback.checkpointPath ?? ''
+  const enabledValue = data.checkpointEnabled ?? fallback.checkpointEnabled
+  return {
+    checkpointEnabled: enabledValue === undefined || enabledValue === null
+      ? (String(checkpointPath).trim() ? 1 : 0)
+      : (enabledValue ? 1 : 0),
+    checkpointMode: checkpointModeOptions.some(item => item.value === mode)
+      ? mode
+      : 'EXACTLY_ONCE',
+    checkpointPath,
+    checkpointInterval: integerOr(data.checkpointInterval ?? fallback.checkpointInterval, 60000, 1000),
+    checkpointTimeout: integerOr(data.checkpointTimeout ?? fallback.checkpointTimeout, 600000, 1000),
+    checkpointMinPause: integerOr(data.checkpointMinPause ?? fallback.checkpointMinPause, 0, 0),
+    checkpointMaxConcurrent: integerOr(
+      data.checkpointMaxConcurrent ?? fallback.checkpointMaxConcurrent, 1, 1),
+    checkpointTolerableFailures: integerOr(
+      data.checkpointTolerableFailures ?? fallback.checkpointTolerableFailures, 0, 0),
+    checkpointRetention: checkpointRetentionOptions.some(item => item.value === retention)
+      ? retention : 'RETAIN_ON_CANCELLATION',
+    checkpointUnaligned: (data.checkpointUnaligned ?? fallback.checkpointUnaligned) ? 1 : 0,
+    checkpointMaxRetained: integerOr(
+      data.checkpointMaxRetained ?? fallback.checkpointMaxRetained, 1, 1),
+    checkpointIntervalDuringBacklog: integerOr(
+      data.checkpointIntervalDuringBacklog ?? fallback.checkpointIntervalDuringBacklog, 0, 0),
+  }
+}
+
 const property = computed(() => {
   return DesignUtil.widgetFlowProperty(activeItem.value, config)
 })
+
+const syncHistoryState = () => {
+  const graph = flowRef.value?.flow?.graph
+  canUndo.value = !!graph?.canUndo?.()
+  canRedo.value = !!graph?.canRedo?.()
+}
+
+const resetHistory = () => {
+  nextTick(() => {
+    flowRef.value?.flow?.graph?.cleanHistory?.()
+    syncHistoryState()
+  })
+}
+
+const handleUndo = () => {
+  const graph = flowRef.value?.flow?.graph
+  if (!graph?.canUndo?.()) return
+  graph.undo()
+  nextTick(syncHistoryState)
+}
+
+const handleRedo = () => {
+  const graph = flowRef.value?.flow?.graph
+  if (!graph?.canRedo?.()) return
+  graph.redo()
+  nextTick(syncHistoryState)
+}
 
 /** 判断节点是否支持指定计算引擎与处理模式（support: { 引擎: [处理模式] }） */
 const supportsNode = (support: Record<string, string[]> | undefined, engine: string, model: string) =>
@@ -80,6 +169,14 @@ const unsupportedNodes = (engine: string, model: string) => {
     .map((cell: any) => cell.data?.name || cell.id)
 }
 
+/** 调试和运行共用引擎/模式兼容检查，避免把明确无法执行的节点提交到集群。 */
+const ensureEngineSupport = (action: string) => {
+  const names = unsupportedNodes(diagram.value.engine, diagram.value.model)
+  if (!names.length) return true
+  ElMessage.warning(`有 ${names.length} 个节点不被当前引擎/模式支持，请调整后再${action}：${names.join('、')}`)
+  return false
+}
+
 // 载入已有编排时引擎/模式会随数据变化，此时不提示节点不兼容
 let loadingDiagram = false
 watch(() => [diagram.value.engine, diagram.value.model], () => {
@@ -95,6 +192,18 @@ const handleDragStart = (event: any, widget: any) => {
   flowRef.value.flow.startDrag(event, widget)
 }
 
+/** 恢复此前版本统一放大的节点；其他手工尺寸保持不变。 */
+const restoreLegacyNodeScale = () => {
+  flowRef.value.flow.graph.getNodes().forEach((cell: any) => {
+    if (cell.shape !== 'flow-node') return
+    const size = cell.getSize()
+    if (size.width !== 104 || size.height !== 82) return
+    const position = cell.getPosition()
+    cell.resize(60, 60)
+    cell.position(position.x + 22, position.y + 11)
+  })
+}
+
 const handleReload = () => {
   const id = route.query.id
   if (!id) return
@@ -104,19 +213,15 @@ const handleReload = () => {
     loadingDiagram = true
     Object.assign(diagram.value, data, {
       clusterId: Number(data.clusterId) > 0 ? Number(data.clusterId) : 0,
+      resourceAmount: data.resourceAmount === undefined || data.resourceAmount === null
+        ? 1 : Math.max(0, Number(data.resourceAmount) || 0),
+      ...checkpointSettings(data),
       status: String(data.status),
       notify: data.notify ?? {},
     })
     flowRef.value.flow.fromJSON(data.content?.cells ?? [])
-    // 恢复此前版本统一放大的节点；其他手工尺寸保持不变。
-    flowRef.value.flow.graph.getNodes().forEach((cell: any) => {
-      if (cell.shape !== 'flow-node') return
-      const size = cell.getSize()
-      if (size.width !== 104 || size.height !== 82) return
-      const position = cell.getPosition()
-      cell.resize(60, 60)
-      cell.position(position.x + 22, position.y + 11)
-    })
+    restoreLegacyNodeScale()
+    resetHistory()
     nextTick(() => { loadingDiagram = false })
   }).catch(() => {}).finally(() => {
     loading.value = false
@@ -130,7 +235,9 @@ const saveDiagram = () => {
     content: flowRef.value.flow.toJSON(),
   })
   return DiagramApi.save(params, { success: false }).then((result: any) => {
-    diagram.value.id = ApiUtil.data(result).id
+    const saved = ApiUtil.data(result) ?? {}
+    diagram.value.id = saved.id ?? diagram.value.id
+    if (saved.statusText) diagram.value.statusText = saved.statusText
     if (!route.query.id) router.replace({ query: { id: diagram.value.id } }).catch(() => {})
     return result
   })
@@ -145,23 +252,153 @@ const handleSubmit = () => {
   })
 }
 
+/**
+ * 导入导出：快照包含编排参数与画布内容，便于在测试/生产环境之间搬运编排。
+ * 导入沿用正常载入后的节点尺寸兼容处理，保存后才写回服务端。
+ */
+const fileFormat = 'fs-bi-diagram'
+const fileVersion = 1
+
+const handleExport = () => {
+  const flow: any = flowRef.value?.flow
+  if (!flow) return
+  const data = {
+    format: fileFormat,
+    version: fileVersion,
+    exportedTime: Date.now(),
+    name: diagram.value.name ?? '',
+    engine: diagram.value.engine ?? 'spark',
+    model: diagram.value.model ?? 'batch',
+    clusterId: diagram.value.clusterId ?? 0,
+    resourceAmount: diagram.value.resourceAmount ?? 1,
+    expression: diagram.value.expression ?? '',
+    schedule: diagram.value.schedule ? 1 : 0,
+    notify: diagram.value.notify ?? {},
+    autoRecover: diagram.value.autoRecover ? 1 : 0,
+    maxRetry: diagram.value.maxRetry ?? 0,
+    checkpointEnabled: diagram.value.checkpointEnabled ? 1 : 0,
+    checkpointMode: diagram.value.checkpointMode ?? 'EXACTLY_ONCE',
+    checkpointPath: diagram.value.checkpointPath ?? '',
+    checkpointInterval: diagram.value.checkpointInterval ?? 0,
+    checkpointTimeout: diagram.value.checkpointTimeout ?? 600000,
+    checkpointMinPause: diagram.value.checkpointMinPause ?? 0,
+    checkpointMaxConcurrent: diagram.value.checkpointMaxConcurrent ?? 1,
+    checkpointTolerableFailures: diagram.value.checkpointTolerableFailures ?? 0,
+    checkpointRetention: diagram.value.checkpointRetention ?? 'RETAIN_ON_CANCELLATION',
+    checkpointUnaligned: diagram.value.checkpointUnaligned ? 1 : 0,
+    checkpointMaxRetained: diagram.value.checkpointMaxRetained ?? 1,
+    checkpointIntervalDuringBacklog: diagram.value.checkpointIntervalDuringBacklog ?? 0,
+    status: diagram.value.status ?? '1',
+    sort: diagram.value.sort ?? 0,
+    description: diagram.value.description ?? '',
+    content: flow.toJSON(),
+  }
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+  const url = window.URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${String(diagramName.value).replace(/[\\/:*?"<>|]/g, '_')}.json`
+  link.click()
+  window.URL.revokeObjectURL(url)
+  ElMessage.success('编排已导出')
+}
+
+// 清空 input 值，保证连续选择同一个文件也能再次触发 change。
+const handleImportClick = () => {
+  const input = fileInputRef.value
+  if (!input) return
+  input.value = ''
+  input.click()
+}
+
+const handleImportChange = (event: Event) => {
+  const file = (event.target as HTMLInputElement)?.files?.[0]
+  if (!file) return
+  const reader = new FileReader()
+  reader.onload = () => applyImport(String(reader.result ?? ''))
+  reader.onerror = () => ElMessage.error('导入失败：文件读取异常')
+  reader.readAsText(file)
+}
+
+const applyImport = (text: string) => {
+  let data: any = null
+  try {
+    data = JSON.parse(text)
+  } catch {
+    ElMessage.error('导入失败：文件不是有效的 JSON')
+    return
+  }
+  if (!data || (data.format && data.format !== fileFormat)) {
+    ElMessage.error('导入失败：文件不是 BI 计算编排文件')
+    return
+  }
+  const cells = data.content?.cells
+  if (!Array.isArray(cells)) {
+    ElMessage.error('导入失败：文件缺少编排内容（content.cells）')
+    return
+  }
+  const isEdge = (cell: any) => ['flow-edge', 'edge'].includes(cell?.shape)
+  const unknown = cells.filter((cell: any) =>
+    !isEdge(cell) && !DesignUtil.widgetByType(cell?.data?.type, config))
+
+  ElMessageBox.confirm(
+    '导入会覆盖当前画布和编排参数（保存后生效），是否继续？',
+    '导入编排',
+    { type: 'warning', confirmButtonText: '继续导入', cancelButtonText: '取消' },
+  ).then(() => {
+    const flow: any = flowRef.value?.flow
+    if (!flow) return
+    Object.assign(diagram.value, {
+      name: data.name || diagram.value.name,
+      engine: data.engine || diagram.value.engine,
+      model: data.model || diagram.value.model,
+      clusterId: Number(data.clusterId) > 0 ? Number(data.clusterId) : 0,
+      resourceAmount: data.resourceAmount === undefined || data.resourceAmount === null
+        ? 1 : Math.max(0, Number(data.resourceAmount) || 0),
+      clusterIdName: data.clusterIdName ?? (Number(data.clusterId) > 0 ? diagram.value.clusterIdName : ''),
+      expression: data.expression ?? diagram.value.expression,
+      schedule: data.schedule ? 1 : 0,
+      notify: data.notify ?? {},
+      autoRecover: data.autoRecover ? 1 : 0,
+      maxRetry: Number(data.maxRetry) || 0,
+      ...checkpointSettings(data, diagram.value),
+      status: String(data.status ?? diagram.value.status),
+      sort: Number(data.sort) || 0,
+      description: data.description ?? diagram.value.description,
+    })
+    loadingDiagram = true
+    flow.fromJSON(cells)
+    restoreLegacyNodeScale()
+    resetHistory()
+    activeItem.value = {}
+    nextTick(() => { loadingDiagram = false })
+    ElMessage.success('导入完成，保存后生效')
+    if (unknown.length) {
+      ElMessage.warning(`其中 ${unknown.length} 个节点类型当前版本不支持，导入后可能无法正常显示`)
+    }
+  }).catch(() => {})
+}
+
 const handleRun = () => {
   if (!diagram.value.id) {
     ElMessage.warning('请先保存编排流程')
     return
   }
-  const names = unsupportedNodes(diagram.value.engine, diagram.value.model)
-  if (names.length > 0) {
-    ElMessage.warning(`有 ${names.length} 个节点不被当前引擎/模式支持，请调整后再运行：${names.join('、')}`)
-    return
-  }
+  if (!ensureEngineSupport('运行')) return
   ElementUtil.confirm('确认提交该编排作业？').then(() => {
     loading.value = true
-    DiagramApi.run({ id: diagram.value.id, clusterId: diagram.value.clusterId }, { success: true }).then(() => {
-      router.push({ path: '/bi/diagram/job', query: { diagramId: diagram.value.id } }).catch(() => {})
-    }).catch(() => {}).finally(() => {
-      loading.value = false
-    })
+    saveDiagram()
+      .then(() => DiagramApi.run({
+        id: diagram.value.id,
+        clusterId: diagram.value.clusterId,
+      }, { success: true }))
+      .then(() => {
+        router.push({ path: '/bi/diagram/job', query: { diagramId: diagram.value.id } }).catch(() => {})
+      })
+      .catch(() => {})
+      .finally(() => {
+        loading.value = false
+      })
   }).catch(() => {})
 }
 
@@ -170,6 +407,7 @@ const handleDebug = async () => {
     ElMessage.warning('请先选择需要调试的节点')
     return
   }
+  if (!ensureEngineSupport('调试')) return
   loading.value = true
   const started = Date.now()
   const nodeLabel = activeItem.value.data?.name || activeItem.value.id
@@ -422,6 +660,11 @@ onMounted(() => {
     Object.assign(config, ApiUtil.data(result))
   }).catch(() => {})
   handleReload()
+  nextTick(() => {
+    const graph = flowRef.value?.flow?.graph
+    graph?.on?.('history:change', syncHistoryState)
+    syncHistoryState()
+  })
 })
 
 watch(activeDebugRun, (run: any) => {
@@ -440,18 +683,64 @@ watch(
       <LayoutWidget :widgets="widgets" @drag-start="handleDragStart" />
     </template>
     <template #top>
-      <el-space>
+      <div class="diagram-topbar__main">
         <LayoutBack to="/bi/diagram/list" variant="text" label="返回" />
-        <el-divider direction="vertical" />
+        <span class="diagram-topbar__separator" />
         <LayoutToolbar :toolbars="config.toolbars" :instance="flowRef" />
-      </el-space>
-      <el-space>
-        <span class="debug-limit-label">调试行数</span>
-        <el-input-number v-model="debugLimit" :min="1" :max="1000" :controls="false" class="debug-limit" />
-        <el-button v-permit="'bi:diagram:run'" @click="handleDebug" :loading="loading">调试节点</el-button>
-        <el-button v-permit="'bi:diagram:run'" @click="handleRun" :loading="loading">运行作业</el-button>
-        <el-button type="primary" @click="handleSubmit" :loading="loading">保存</el-button>
-      </el-space>
+      </div>
+      <div class="diagram-topbar__actions">
+        <input
+          ref="fileInputRef"
+          type="file"
+          accept=".json,application/json"
+          style="display: none"
+          @change="handleImportChange" />
+        <el-popover trigger="click" placement="bottom-end" :width="280">
+          <template #reference>
+            <el-button text title="更多编排操作">
+              <LayoutIcon name="MoreFilled" />
+              <span class="diagram-topbar__action-label">更多</span>
+            </el-button>
+          </template>
+          <div class="diagram-more-panel">
+            <section class="diagram-more-panel__section">
+              <div class="diagram-more-panel__title">编辑</div>
+              <div class="diagram-more-panel__grid">
+                <el-button :icon="ElementPlusIcons.RefreshLeft" :disabled="!canUndo" @click="handleUndo">撤销</el-button>
+                <el-button :icon="ElementPlusIcons.RefreshRight" :disabled="!canRedo" @click="handleRedo">重做</el-button>
+              </div>
+            </section>
+            <section class="diagram-more-panel__section">
+              <div class="diagram-more-panel__title">编排文件</div>
+              <div class="diagram-more-panel__grid">
+                <el-button :icon="ElementPlusIcons.Upload" @click="handleImportClick">导入编排</el-button>
+                <el-button :icon="ElementPlusIcons.Download" @click="handleExport">导出编排</el-button>
+              </div>
+            </section>
+            <section class="diagram-more-panel__section">
+              <div class="diagram-more-panel__head">
+                <strong>调试预览行数</strong>
+                <span>{{ debugLimit }} 行</span>
+              </div>
+              <p>只返回设定的样例行数，不会读取完整数据集。</p>
+              <el-input-number v-model="debugLimit" :min="1" :max="1000" :controls="false" />
+            </section>
+          </div>
+        </el-popover>
+        <el-button v-permit="'bi:diagram:run'" text @click="handleDebug" :loading="loading">
+          <LayoutIcon name="VideoCamera" />
+          <span class="diagram-topbar__action-label">调试</span>
+        </el-button>
+        <el-button v-permit="'bi:diagram:run'" text @click="handleRun" :loading="loading">
+          <LayoutIcon name="VideoPlay" />
+          <span class="diagram-topbar__action-label">运行</span>
+        </el-button>
+        <span class="diagram-topbar__separator" />
+        <el-button text type="primary" @click="handleSubmit" :loading="loading">
+          <LayoutIcon name="Check" />
+          <span>保存</span>
+        </el-button>
+      </div>
     </template>
     <template #default>
       <el-splitter class="dag-splitter" layout="vertical">
@@ -680,6 +969,88 @@ watch(
 </template>
 
 <style lang="scss" scoped>
+.diagram-topbar__main,
+.diagram-topbar__actions {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+.diagram-topbar__main {
+  flex: 1;
+  gap: 4px;
+}
+.diagram-topbar__actions {
+  flex: none;
+  justify-content: flex-end;
+  gap: 2px;
+  margin-left: 12px;
+}
+.diagram-topbar__separator {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 5px;
+  background: var(--el-border-color-lighter);
+}
+.diagram-topbar__actions {
+  :deep(.el-button) {
+    gap: 5px;
+  }
+  :deep(.el-button > .el-icon + span) {
+    margin-left: 0;
+  }
+}
+.diagram-more-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 2px;
+
+  &__section + &__section {
+    padding-top: 12px;
+    border-top: solid 1px var(--el-border-color-lighter);
+  }
+  &__title {
+    margin-bottom: 7px;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+  }
+  &__grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+
+    .el-button {
+      width: 100%;
+      margin-left: 0;
+      justify-content: flex-start;
+    }
+  }
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--el-text-color-primary);
+
+    strong {
+      font-size: 13px;
+      font-weight: 600;
+    }
+    span {
+      color: var(--el-color-primary);
+      font-size: 12px;
+    }
+  }
+  p {
+    margin: 6px 0 10px;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+    line-height: 1.6;
+  }
+  .el-input-number {
+    width: 100%;
+  }
+}
 .dag-splitter {
   height: 100%;
   width: 100%;
@@ -861,13 +1232,6 @@ watch(
 .debug-run-count {
   color: var(--el-text-color-secondary);
   font-size: 12px;
-}
-.debug-limit-label {
-  color: var(--el-text-color-secondary);
-  font-size: 12px;
-}
-.debug-limit {
-  width: 72px;
 }
 .debug-header-meta {
   color: var(--el-text-color-regular);
@@ -1099,6 +1463,11 @@ watch(
 }
 @media (max-width: 980px) {
   .debug-header-time {
+    display: none;
+  }
+}
+@media (max-width: 1320px) {
+  .diagram-topbar__action-label {
     display: none;
   }
 }

@@ -501,7 +501,6 @@ CREATE TABLE `fs_agent_knowledge_segment` (
 ) ENGINE=InnoDB AUTO_INCREMENT=56 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 
---
 -- Table structure for table `fs_agent_project_share`
 --
 

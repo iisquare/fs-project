@@ -314,7 +314,7 @@ const handlePlan = () => { router.push('/kg/modeling/schema') }
           <el-option v-for="(label, value) in sourceLabels" :key="value" :value="value" :label="label" />
         </el-select>
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh()">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

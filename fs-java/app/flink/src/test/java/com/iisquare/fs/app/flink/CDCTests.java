@@ -16,6 +16,7 @@ import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.sink.KafkaSinkBuilder;
 import org.apache.flink.streaming.api.datastream.DataStreamSource;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.sink.PrintSink;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.junit.Test;
 
@@ -95,6 +96,7 @@ public class CDCTests {
                 .collectionList(".*")
                 .deserializer(new JsonDebeziumDeserializationSchema());
         DataStreamSource<String> source = env.addSource(builder.build());
+        source.sinkTo(new PrintSink<>() {{}});
         source.print();
         env.execute("cdc-mongo");
     }

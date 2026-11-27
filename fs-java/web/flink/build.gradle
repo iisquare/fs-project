@@ -5,3 +5,7 @@ dependencies {
     implementation group: 'org.apache.flink', name: 'flink-runtime-web', version: flinkVersion
     testImplementation project(':web:test')
 }
+
+test {
+    enabled = true
+}

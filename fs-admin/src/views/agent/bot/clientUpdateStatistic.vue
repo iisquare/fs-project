@@ -148,7 +148,7 @@ onMounted(() => {
             placeholder="留空表示截至当前"
           />
         </form-search-item>
-        <form-search-item>
+        <form-search-item actions>
           <el-button type="primary" :loading="loading" @click="handleSearch">查询</el-button>
           <el-button @click="handleReset">重置</el-button>
         </form-search-item>

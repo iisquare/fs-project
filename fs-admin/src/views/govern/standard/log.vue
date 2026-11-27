@@ -82,7 +82,7 @@ onMounted(() => refresh(false))
       <form-search-item label="数据表"><el-input v-model="filters.model" clearable /></form-search-item>
       <form-search-item label="字段"><el-input v-model="filters.code" clearable /></form-search-item>
       <form-search-item label="等级"><el-input v-model="filters.level" clearable /></form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" :loading="loading" @click="refresh(true, false)">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

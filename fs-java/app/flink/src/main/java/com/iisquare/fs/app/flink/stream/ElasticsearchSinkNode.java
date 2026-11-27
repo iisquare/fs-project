@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.app.flink.core.FlinkTypes;
 import com.iisquare.fs.app.flink.util.ElasticUtil;
+import com.iisquare.fs.app.flink.util.FlinkSinkUtil;
 import com.iisquare.fs.app.flink.util.FlinkUtil;
 import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.base.dag.core.DAGType;
@@ -43,7 +44,16 @@ public class ElasticsearchSinkNode extends AbstractElasticsearchSink<Void> {
         collection = options.at("/collection").asText();
         idField = options.at("/idField").asText();
         tableField = options.at("/tableField").asText();
-        mode = options.at("/mode").asText("index");
+        mode = options.at("/mode").asText("index").toLowerCase(java.util.Locale.ROOT);
+        if (!java.util.Arrays.asList("index", "create", "update", "upsert").contains(mode)) {
+            throw new IllegalArgumentException("Elasticsearch写入模式不受支持：" + mode);
+        }
+        if (DPUtil.empty(collection) && DPUtil.empty(tableField)) {
+            throw new IllegalArgumentException("Elasticsearch写入未配置索引");
+        }
+        if (!"index".equals(mode) && DPUtil.empty(idField)) {
+            throw new IllegalArgumentException("Elasticsearch写入模式 " + mode + " 必须配置主键字段");
+        }
         Elasticsearch8AsyncSinkBuilder<JsonNode> builder = Elasticsearch8AsyncSinkBuilder.<JsonNode>builder()
                 .setHosts(ElasticUtil.hosts(options.at("/servers").asText()).toArray(new HttpHost[0]))
                 .setElementConverter(this::convert);
@@ -61,7 +71,11 @@ public class ElasticsearchSinkNode extends AbstractElasticsearchSink<Void> {
 
     @Override
     public Void process() {
-        FlinkUtil.<JsonNode>union(inputs()).sinkTo(sink)
+        DataStream<Object> stream = FlinkUtil.union(inputs());
+        if (null == stream) return null;
+        @SuppressWarnings({"unchecked", "rawtypes"})
+        DataStream<JsonNode> normalized = (DataStream<JsonNode>) (DataStream<?>) FlinkSinkUtil.object(stream);
+        normalized.sinkTo(sink)
                 .setParallelism(parallelism).name(getClass().getSimpleName());
         return null;
     }

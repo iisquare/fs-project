@@ -1,2 +1,5 @@
 server:
   port: 7823
+
+flink:
+  jobJar: D:/htdocs/fs-java/app/flink/build/libs/fs-project-app-flink-0.0.1-SNAPSHOT.jar

@@ -15,4 +15,9 @@ public class MySQLConnector extends JDBCConnector {
         Class.forName("com.mysql.cj.jdbc.Driver");
         return super.open();
     }
+
+    @Override
+    public String driverClassName() {
+        return "com.mysql.cj.jdbc.Driver";
+    }
 }

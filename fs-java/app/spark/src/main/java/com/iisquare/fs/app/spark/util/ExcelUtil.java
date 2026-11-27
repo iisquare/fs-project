@@ -25,6 +25,10 @@ import org.apache.spark.sql.types.StructType;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serializable;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URLConnection;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -32,6 +36,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -60,6 +65,10 @@ public final class ExcelUtil {
             throws IOException {
         if (DPUtil.empty(location)) throw new IllegalArgumentException("Excel文件路径不能为空");
         Map<String, String> config = null == options ? Collections.emptyMap() : options;
+        String normalized = location.trim().toLowerCase(Locale.ROOT);
+        if (normalized.startsWith("http://") || normalized.startsWith("https://")) {
+            return readRemote(session, location, config);
+        }
         Path path = new Path(location);
         FileSystem fileSystem = path.getFileSystem(session.sparkContext().hadoopConfiguration());
         FileStatus status = fileSystem.getFileStatus(path);
@@ -72,6 +81,46 @@ public final class ExcelUtil {
         try (InputStream input = fileSystem.open(path)) {
             return dataset(session, parse(input, config));
         }
+    }
+
+    /**
+     * HTTP 文件服务地址包含签名查询参数。Hadoop httpfs 的 makeQualified 会编码
+     * 问号，导致服务端拿不到 token；这里直接使用 URLConnection，保留原始查询串。
+     */
+    private static Dataset<Row> readRemote(SparkSession session, String location,
+                                           Map<String, String> config) throws IOException {
+        long maxBytes = number(config, "maxBytes", DEFAULT_MAX_BYTES);
+        URLConnection connection = URI.create(location).toURL().openConnection();
+        connection.setConnectTimeout(10_000);
+        connection.setReadTimeout(60_000);
+        connection.setRequestProperty("Accept", "*/*");
+        connection.setRequestProperty("User-Agent", "fs-bi-excel-reader");
+        if (connection instanceof HttpURLConnection http) {
+            http.setInstanceFollowRedirects(true);
+            int code = http.getResponseCode();
+            if (code < 200 || code >= 300) {
+                String detail = "";
+                try (InputStream error = http.getErrorStream()) {
+                    if (null != error) {
+                        detail = DPUtil.trim(new String(error.readNBytes(500), StandardCharsets.UTF_8));
+                    }
+                }
+                throw new IOException(String.format("Excel远程地址请求失败，HTTP %d%s",
+                        code, DPUtil.empty(detail) ? "" : "：" + detail));
+            }
+        }
+        long contentLength = connection.getContentLengthLong();
+        if (maxBytes > 0 && contentLength > maxBytes) {
+            throw new IllegalArgumentException(String.format(
+                    "Excel文件大小超过上限%d字节，实际%d字节", maxBytes, contentLength));
+        }
+        try (InputStream input = limited(connection.getInputStream(), maxBytes)) {
+            return dataset(session, parse(input, config));
+        }
+    }
+
+    private static InputStream limited(InputStream input, long maxBytes) {
+        return maxBytes > 0 ? new LimitedInputStream(input, maxBytes) : input;
     }
 
     public static Dataset<Row> read(SparkSession session, String location) throws IOException {
@@ -401,6 +450,38 @@ public final class ExcelUtil {
 
         private static RawCell empty() {
             return new RawCell(null, "");
+        }
+    }
+
+    private static final class LimitedInputStream extends java.io.FilterInputStream {
+
+        private final long maxBytes;
+        private long count;
+
+        private LimitedInputStream(InputStream input, long maxBytes) {
+            super(input);
+            this.maxBytes = maxBytes;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int value = super.read();
+            if (value >= 0) consume(1);
+            return value;
+        }
+
+        @Override
+        public int read(byte[] buffer, int offset, int length) throws IOException {
+            int read = super.read(buffer, offset, length);
+            if (read > 0) consume(read);
+            return read;
+        }
+
+        private void consume(int length) throws IOException {
+            count += length;
+            if (count > maxBytes) {
+                throw new IOException(String.format("Excel文件大小超过上限%d字节", maxBytes));
+            }
         }
     }
 }

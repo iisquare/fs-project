@@ -1,4 +1,51 @@
+// Flink 发行版的 lib 或 flink-dist 已提供的模块，不再随应用依赖重复部署。
+def flinkClusterModules = [
+    'flink-annotations',
+    'flink-clients',
+    'flink-core',
+    'flink-core-api',
+    'flink-datastream',
+    'flink-datastream-api',
+    'flink-file-sink-common',
+    'flink-hadoop-fs',
+    'flink-metrics-core',
+    'flink-queryable-state-client-java',
+    'flink-rpc-akka-loader',
+    'flink-rpc-core',
+    'flink-runtime',
+    'flink-streaming-java',
+    'flink-table-api-bridge-base',
+    'flink-table-api-java',
+    'flink-table-api-java-bridge',
+    'flink-table-common',
+    'flink-table-planner-loader',
+    'flink-table-runtime',
+    'flink-cep',
+    'flink-connector-base',
+    'flink-connector-datagen',
+    'flink-connector-files',
+    'flink-csv',
+    'flink-json',
+    'flink-scala_2.12'
+].toSet()
+
+configurations.configureEach {
+    // Debezium 通过 Kafka Connect 同时带入 javax/jakarta 两套同包 API，保留较新的 Jakarta 坐标。
+    exclude group: 'javax.ws.rs', module: 'javax.ws.rs-api'
+    exclude group: 'javax.xml.bind', module: 'jaxb-api'
+    exclude group: 'javax.activation', module: 'activation'
+}
+
 dependencies {
+    // 统一 Jetty 补丁版本，避免 Kafka Connect 与 Hadoop 依赖链选择不同版本。
+    implementation platform(group: 'org.eclipse.jetty', name: 'jetty-bom', version: '9.4.58.v20250814')
+    constraints {
+        // Hadoop 移除后避免 Debezium/Kafka Connect 将公共库降级到旧版本。
+        implementation 'com.google.guava:guava:33.4.8-jre'
+        implementation 'org.apache.commons:commons-compress:1.26.2'
+        implementation 'org.javassist:javassist:3.30.2-GA'
+    }
+
     api project(':base:dag')
     api group: 'org.apache.flink', name: 'flink-clients', version: flinkVersion
     api group: 'org.apache.flink', name: 'flink-streaming-java', version: flinkVersion
@@ -11,15 +58,21 @@ dependencies {
     api group: 'org.apache.flink', name: 'flink-connector-kafka', version: '5.0.0-2.2'
     api group: 'org.apache.flink', name: 'flink-connector-elasticsearch8', version: '4.0.0-2.0'
 
-    api group: 'org.apache.flink', name: 'flink-connector-mysql-cdc', version: cdcVersion
+    api(group: 'org.apache.flink', name: 'flink-connector-mysql-cdc', version: cdcVersion) {
+        // 只保留项目统一声明的 MySQL 驱动，避免 Debezium 传递的旧驱动与新版驱动重复加载。
+        exclude group: 'mysql', module: 'mysql-connector-java'
+    }
     api group: 'org.apache.flink', name: 'flink-connector-postgres-cdc', version: cdcVersion
     api group: 'org.apache.flink', name: 'flink-connector-mongodb-cdc', version: cdcVersion
 
     // 批处理JDBC数据源依赖的驱动
     api group: 'com.mysql', name: 'mysql-connector-j', version: mysqlVersion
     api group: 'org.postgresql', name: 'postgresql', version: postgresqlVersion
+    api group: 'com.dameng', name: 'DmJdbcDriver18', version: damengVersion
+    // 数据写入节点在 Flink 流批模式共用
+    api group: 'org.mongodb', name: 'mongodb-driver-sync', version: mongodbVersion
+    api group: 'org.neo4j.driver', name: 'neo4j-java-driver', version: neo4jVersion
 
-    api group: 'org.apache.hadoop', name: 'hadoop-common', version: hadoopVersion
     testImplementation group: 'org.apache.flink', name: 'flink-table-planner_' + scalaVersion, version: flinkVersion
 
     testImplementation project(':base:test')
@@ -49,6 +102,15 @@ jar {
 jar.dependsOn project(':base:core').getTasks().getByName('jar')
 jar.dependsOn project(':base:dag').getTasks().getByName('jar')
 
+jars { // build/opt 仅包含需要随作业部署到 Flink 集群的附加依赖
+    exclude { details ->
+        String name = details.file.name
+        name.startsWith('flink-shaded-')
+                || flinkClusterModules.any { module -> name.startsWith(module + '-') }
+                || name.startsWith('mysql-connector-java-')
+    }
+}
+
 jars.doLast { // 移除与运行程序冲突的依赖
     FileTree tree = fileTree(dir: 'build/opt')
     tree.each {File file ->
@@ -57,6 +119,8 @@ jars.doLast { // 移除与运行程序冲突的依赖
         } else if(file.getName().startsWith("log4j-")) {
             delete file
         } else if(file.getName().startsWith("slf4j-")) {
+            delete file
+        } else if(file.getName().startsWith("reload4j-")) {
             delete file
         }
     }

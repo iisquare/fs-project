@@ -20,6 +20,7 @@ import com.iisquare.fs.web.spark.unit.VisualizeUnit;
 import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.streaming.StreamingQuery;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -33,6 +34,8 @@ public class BIService {
 
     @Autowired
     SparkService sparkService;
+    @Value("${spark.jobJar:}")
+    private String jobJar;
     // 本地流式查询注册表：作业标识 -> 流查询，用于状态查询与取消
     private static Map<String, StreamingQuery> queries = new ConcurrentHashMap<>();
     static Map<String, Class<? extends DAGNode<?>>> node;
@@ -61,10 +64,15 @@ public class BIService {
             if (!DPUtil.empty(debugId)) {
                 return ApiUtil.result(1504, "节点调试需在本地引擎执行，远程集群作业不支持逐节点调试", debugId);
             }
-            String jobName = diagram.at("/name").asText("fs-spark-job");
+            if (DPUtil.empty(jobJar)) {
+                return ApiUtil.result(2005, "作业Jar未配置", "spark.jobJar");
+            }
+            String jobName = diagram.at("/remoteName").asText(
+                    diagram.at("/name").asText("fs-spark-job"));
             String diagramUrl = diagram.at("/diagramUrl").asText("");
             String arg = SparkClusterClient.diagramArg(diagramUrl, diagram);
-            return SparkClusterClient.submit(cluster, jobName, arg, null);
+            ObjectNode remote = remoteCluster(cluster);
+            return SparkClusterClient.submit(remote, jobName, arg, cluster.at("/resourceAmount").asInt(0));
         }
         String model = diagram.at("/model").asText();
         if (!"batch".equals(model) && !"stream".equals(model)) {
@@ -72,12 +80,10 @@ public class BIService {
         }
         Map<String, Class<? extends DAGNode<?>>> nodes = new LinkedHashMap<>();
         nodes.putAll(node);
-        if ("batch".equals(model)) {
-            nodes.putAll(batch);
-        }
-        if ("stream".equals(model)) {
-            nodes.putAll(stream);
-        }
+        // Kafka 等流包节点同时实现了批处理分支，节点自身会按 SparkRunner 的模型切换行为。
+        // 本地执行需要完整注册，不能按包名过滤，否则 spark/batch 会找不到 KafkaSource/KafkaSink。
+        nodes.putAll(batch);
+        nodes.putAll(stream);
         SparkSession session = sparkService.session().newSession();
         SparkRunner runner = new SparkRunner(session, diagram, nodes);
         try {
@@ -148,7 +154,11 @@ public class BIService {
         result.put("name", query.name());
         result.put("runId", query.runId().toString());
         if (!query.isActive()) {
-            result.put("driverState", null == query.exception() ? "CANCELED" : "FAILED");
+            Object exception = query.exception().isEmpty() ? null : query.exception().get();
+            result.put("driverState", null == exception ? "CANCELED" : "FAILED");
+            if (exception instanceof Throwable cause) {
+                result.put("exception", null == cause.getMessage() ? cause.getClass().getSimpleName() : cause.getMessage());
+            }
             return result;
         }
         result.put("driverState", "RUNNING");
@@ -176,7 +186,17 @@ public class BIService {
     }
 
     public Map<String, Object> clusterTest(JsonNode content) {
-        return SparkClusterClient.test(content);
+        return SparkClusterClient.test(remoteCluster(content));
+    }
+
+    /**
+     * 作业入口和 Jar 属于计算服务部署配置；服务级 Jar 配置优先于集群历史配置。
+     */
+    private ObjectNode remoteCluster(JsonNode cluster) {
+        ObjectNode result = cluster.isObject() ? ((ObjectNode) cluster).deepCopy() : DPUtil.objectNode();
+        result.put("jar", jobJar);
+        result.put("entryClass", SparkClusterClient.ENTRY_CLASS);
+        return result;
     }
 
     public Map<String, Object> jobStatus(JsonNode content, String jobId) {
@@ -197,6 +217,11 @@ public class BIService {
             return ApiUtil.result(0, null, query(query));
         }
         return SparkClusterClient.cancel(content, jobId);
+    }
+
+    public Map<String, Object> jobLog(
+            JsonNode content, String jobId, String logType, Integer byteLength) {
+        return SparkClusterClient.jobLog(content, jobId, logType, byteLength);
     }
 
 }

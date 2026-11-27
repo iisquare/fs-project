@@ -1,6 +1,7 @@
 package com.iisquare.fs.app.flink.stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.iisquare.fs.app.flink.core.FlinkRunner;
 import com.iisquare.fs.app.flink.core.FlinkTypes;
 import com.iisquare.fs.app.flink.serialization.KafkaMessageMapFunction;
 import com.iisquare.fs.app.flink.util.FlinkUtil;
@@ -26,6 +27,7 @@ public class KafkaSinkNode extends AbstractKafkaSink<Void> {
 
     @Override
     public Void process() {
+        FlinkRunner runner = runner(FlinkRunner.class);
         final String topic = options.at("/topic").asText();
         final String topicKey = options.at("/topicKey").asText();
         final String partitionKey = options.at("/partitionKey").asText();
@@ -44,6 +46,18 @@ public class KafkaSinkNode extends AbstractKafkaSink<Void> {
         };
 
         DeliveryGuarantee guarantee = guarantee(options.at("/semantic").asText());
+        if (!runner.isBatch() && DeliveryGuarantee.EXACTLY_ONCE.equals(guarantee)) {
+            JsonNode checkpoint = runner.diagram().at("/checkpoint");
+            if (!checkpoint.path("enabled").asBoolean(false)) {
+                throw new IllegalArgumentException(
+                        "Kafka 写入选择 EXACTLY_ONCE 时必须先启用任务级检查点");
+            }
+            if (!"EXACTLY_ONCE".equalsIgnoreCase(
+                    checkpoint.path("mode").asText("EXACTLY_ONCE"))) {
+                throw new IllegalArgumentException(
+                        "Kafka 写入 EXACTLY_ONCE 要求检查点语义也为 EXACTLY_ONCE");
+            }
+        }
         String servers = options.at("/servers").asText();
         if (DPUtil.empty(servers)) servers = options.at("/bootstrap").asText();
         if (DPUtil.empty(servers)) throw new IllegalArgumentException("Kafka写入节点未配置服务地址");
@@ -71,7 +85,8 @@ public class KafkaSinkNode extends AbstractKafkaSink<Void> {
         }
         if (DeliveryGuarantee.EXACTLY_ONCE.equals(guarantee)) {
             // Exactly-Once 需要事务前缀，且依赖检查点
-            String suffix = DPUtil.empty(name) ? "sink" : name.replaceAll("[^A-Za-z0-9._-]", "_");
+            String suffix = "cluster-" + runner.diagram().at("/clusterId").asInt(0)
+                    + "-" + (DPUtil.empty(id) ? "sink" : id.replaceAll("[^A-Za-z0-9._-]", "_"));
             builder.setTransactionalIdPrefix("fs-kafka-" + suffix);
         }
         DataStream<Object> stream = (DataStream<Object>) (DataStream<?>) FlinkUtil.union(inputs());

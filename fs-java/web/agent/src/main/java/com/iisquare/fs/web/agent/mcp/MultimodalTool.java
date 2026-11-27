@@ -29,8 +29,8 @@ import java.util.Map;
  *
  * 调用口径与对话调用一致（对照 {@link com.iisquare.fs.web.agent.service.BotService}）：
  * - 密钥：服务级密钥 {@code fs.agent.token}（Authorization: Bearer），与其它模型网关调用共用；
- * - 会话：调用端必须带登录会话（{@code x-auth-token} 或 Authorization: Bearer），
- *   网关据此把这一轮用量记到该用户名下；没有会话或会话无效时工具直接报错；
+ * - 调用方：Agent API Key（{@code x-api-key}）或登录会话（Cookie / Authorization / x-auth-token）；
+ *   带 API Key 和有效用户会话时，以会话用户为生效用户并透传该会话给网关；traceId 透传给模型网关；
  * - 报文：OpenAI 兼容的 {@code /v1/chat/completions}，content 为内容块数组
  *   （{@code image_url} / {@code video_url} / {@code audio_url}）。
  *
@@ -102,41 +102,45 @@ public class MultimodalTool {
             String detail,
             @ToolParam(name = "system", description = "系统提示词，留空则不发送", required = false)
             String system) {
-        String session = toolSessionSupport.requireSession();
-        if (null == files || files.isEmpty()) throw new IllegalStateException("待分析的文件不能为空");
-        String current = DPUtil.empty(model) ? defaultModel : model;
-        if (DPUtil.empty(current)) {
-            throw new IllegalStateException(
-                    "未指定多模态模型：请在方法参数 model 里给出，或配置 fs.agent.multimodal.model");
-        }
-        ArrayNode content = DPUtil.arrayNode();
-        content.addObject().put("type", "text").put("text", DPUtil.empty(prompt) ? DEFAULT_PROMPT : prompt);
-        for (Object item : files) content.add(mediaPart(fileItem(item), detail));
-        ObjectNode body = DPUtil.objectNode();
-        body.put("model", current);
-        body.put("stream", false);
-        ArrayNode messages = body.putArray("messages");
-        if (!DPUtil.empty(system)) messages.addObject().put("role", "system").put("content", system);
-        ObjectNode user = messages.addObject();
-        user.put("role", "user");
-        user.set("content", content);
-        Map<String, Object> result = aiService.chat(body, session);
-        if (ApiUtil.failed(result)) {
-            throw new IllegalStateException("多模态模型调用失败：" + DPUtil.parseString(result.get("message"))
-                    + " " + DPUtil.stringify(result.get("data")));
-        }
-        JsonNode payload = ApiUtil.data(result, JsonNode.class);
-        if (null == payload) throw new IllegalStateException("多模态模型未返回内容");
-        if (payload.has("error")) {
-            throw new IllegalStateException("多模态模型调用失败："
-                    + payload.at("/error/message").asText(DPUtil.stringify(payload.at("/error"))));
-        }
-        String answer = payload.at("/choices/0/message/content").asText("");
-        if (DPUtil.empty(answer)) throw new IllegalStateException("多模态模型未返回内容：" + DPUtil.stringify(payload));
-        JsonNode usage = payload.at("/usage");
-        logger.info("Multimodal analyze: model={} files={} promptTokens={} completionTokens={}",
-                current, files.size(), usage.at("/prompt_tokens").asInt(0), usage.at("/completion_tokens").asInt(0));
-        return answer;
+        return toolSessionSupport.execute(invocation -> {
+            if (null == files || files.isEmpty()) throw new IllegalStateException("待分析的文件不能为空");
+            String current = DPUtil.empty(model) ? defaultModel : model;
+            if (DPUtil.empty(current)) {
+                throw new IllegalStateException(
+                        "未指定多模态模型：请在方法参数 model 里给出，或配置 fs.agent.multimodal.model");
+            }
+            ArrayNode content = DPUtil.arrayNode();
+            content.addObject().put("type", "text").put("text", DPUtil.empty(prompt) ? DEFAULT_PROMPT : prompt);
+            for (Object item : files) content.add(mediaPart(fileItem(item), detail));
+            ObjectNode body = DPUtil.objectNode();
+            body.put("model", current);
+            body.put("stream", false);
+            ArrayNode messages = body.putArray("messages");
+            if (!DPUtil.empty(system)) messages.addObject().put("role", "system").put("content", system);
+            ObjectNode user = messages.addObject();
+            user.put("role", "user");
+            user.set("content", content);
+            Map<String, Object> result = aiService.chat(body, invocation.session());
+            if (ApiUtil.failed(result)) {
+                throw new IllegalStateException("多模态模型调用失败：" + DPUtil.parseString(result.get("message"))
+                        + " " + DPUtil.stringify(result.get("data")));
+            }
+            JsonNode payload = ApiUtil.data(result, JsonNode.class);
+            if (null == payload) throw new IllegalStateException("多模态模型未返回内容");
+            if (payload.has("error")) {
+                throw new IllegalStateException("多模态模型调用失败："
+                        + payload.at("/error/message").asText(DPUtil.stringify(payload.at("/error"))));
+            }
+            String answer = payload.at("/choices/0/message/content").asText("");
+            if (DPUtil.empty(answer)) {
+                throw new IllegalStateException("多模态模型未返回内容：" + DPUtil.stringify(payload));
+            }
+            JsonNode usage = payload.at("/usage");
+            logger.info("Multimodal analyze: model={} files={} promptTokens={} completionTokens={}",
+                    current, files.size(), usage.at("/prompt_tokens").asInt(0),
+                    usage.at("/completion_tokens").asInt(0));
+            return answer;
+        });
     }
 
     /**

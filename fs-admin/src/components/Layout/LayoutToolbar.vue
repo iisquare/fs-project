@@ -52,24 +52,66 @@ const handleClick = (event: any, toolbar: any) => {
   <el-space>
     <template :key="index" v-for="(toolbar, index) in model">
       <el-divider direction="vertical" v-if="toolbar.type === 'divider'" :title="toolbar.label" />
-      <LayoutIcon
-        :name="toolbar.icon"
-         :title="toolbar.label"
-        :class="[toolbar.selected && 'selected']"
-        @click="(event: any) => handleClick(event, toolbar)"
-        v-else />
+      <el-tooltip
+        v-else
+        :content="toolbar.label"
+        placement="bottom"
+        :show-after="350"
+        :disabled="!toolbar.label">
+        <button
+          type="button"
+          :class="['toolbar-button', { selected: toolbar.selected }]"
+          :aria-label="toolbar.label || toolbar.type"
+          :aria-pressed="toolbar.selectable ? !!toolbar.selected : undefined"
+          @click="(event: any) => handleClick(event, toolbar)">
+          <LayoutIcon :name="toolbar.icon" />
+        </button>
+      </el-tooltip>
     </template>
   </el-space>
 </template>
 
 <style lang="scss" scoped>
-.el-icon {
+.toolbar-button {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  color: var(--el-text-color-regular);
+  background: transparent;
   cursor: pointer;
+  transition: color 0.16s, background-color 0.16s;
+
+  &:hover {
+    color: var(--el-color-primary);
+    background: var(--el-fill-color-light);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--el-color-primary-light-5);
+    outline-offset: 1px;
+  }
+
+  .el-icon {
+    font-size: 16px;
+  }
 }
+
 .selected {
-  color: #409eff;
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+
+  &:hover {
+    color: var(--el-color-primary);
+    background: var(--el-color-primary-light-8);
+  }
 }
+
 .el-divider {
-  margin: 0 auto;
+  margin: 0 2px;
 }
 </style>

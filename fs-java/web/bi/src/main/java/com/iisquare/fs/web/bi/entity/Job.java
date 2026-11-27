@@ -21,9 +21,12 @@ public class Job {
 
     public static final String STATE_SUBMITTING = "SUBMITTING";
     public static final String STATE_RUNNING = "RUNNING";
+    public static final String STATE_PAUSED = "PAUSED";
+    public static final String STATE_RECOVERING = "RECOVERING";
     public static final String STATE_FINISHED = "FINISHED";
     public static final String STATE_FAILED = "FAILED";
     public static final String STATE_CANCELLED = "CANCELLED";
+    public static final String STATE_LOST = "LOST";
     public static final String STATE_UNKNOWN = "UNKNOWN";
 
     public static final String TRIGGER_MANUAL = "manual";
@@ -38,6 +41,14 @@ public class Job {
     private Integer diagramId; // 编排流程
     @Column
     private Integer clusterId; // 计算集群
+    @Column
+    private Integer deploymentId; // 流式部署
+    @Column
+    private Integer attemptNo; // 部署内运行序号
+    @Column
+    private Integer parentJobId; // 恢复来源运行
+    @Column
+    private String requestId; // 幂等提交标识
     @Column
     private String name; // 作业名称
     @Column
@@ -67,9 +78,15 @@ public class Job {
     @Column(columnDefinition = "text")
     private String result; // 提交/状态原始结果
     @Column
+    private String checkpointPath; // 最近可用检查点或恢复点
+    @Column
+    private Long checkpointTime;
+    @Column
     private Long startTime;
     @Column
     private Long endTime;
+    @Column
+    private Long syncedTime; // 最近一次远程状态同步时间
     @Transient
     private String stateText;
     @Transient

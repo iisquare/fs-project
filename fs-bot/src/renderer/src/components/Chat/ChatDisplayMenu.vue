@@ -76,12 +76,12 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
 </script>
 
 <template>
-  <span class="chat-format-menu">
+  <span class="chat-display-menu">
     <el-popover
       v-model:visible="visible"
       trigger="click"
       :placement="placement"
-      popper-class="chat-format-menu-popover"
+      popper-class="chat-display-menu-popover"
       :show-arrow="false"
       :width="width"
     >
@@ -114,16 +114,16 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
 
       <div
         ref="menuPanelRef"
-        class="chat-format-menu__panel"
+        class="chat-display-menu__panel"
         role="menu"
         :aria-label="menuLabel"
         @keydown.esc.stop="close"
       >
         <slot name="settings" />
 
-        <div class="chat-format-menu__row" role="menuitem" tabindex="0" aria-haspopup="menu">
+        <div class="chat-display-menu__row" role="menuitem" tabindex="0" aria-haspopup="menu">
           <svg
-            class="chat-format-menu__icon"
+            class="chat-display-menu__icon"
             viewBox="0 0 16 16"
             width="15"
             height="15"
@@ -146,12 +146,12 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
               stroke-width="1.1"
             />
           </svg>
-          <span class="chat-format-menu__copy">
+          <span class="chat-display-menu__copy">
             <span>表格换行</span>
             <small>当前：{{ tableModeLabel }}</small>
           </span>
           <svg
-            class="chat-format-menu__arrow"
+            class="chat-display-menu__arrow"
             viewBox="0 0 12 12"
             width="11"
             height="11"
@@ -168,27 +168,27 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
           </svg>
 
           <div
-            class="chat-format-menu__submenu"
+            class="chat-display-menu__submenu"
             :class="{ 'is-right': 'right' === submenuSide }"
             role="menu"
             aria-label="表格换行"
           >
-            <div class="chat-format-menu__submenu-title">表格显示方式</div>
+            <div class="chat-display-menu__submenu-title">表格显示方式</div>
             <button
               type="button"
               role="menuitemradio"
-              class="chat-format-menu__option"
+              class="chat-display-menu__option"
               :class="{ 'is-selected': 'wrap' === chatView.tableMode }"
               :aria-checked="'wrap' === chatView.tableMode"
               @click="setTableMode('wrap')"
             >
-              <span class="chat-format-menu__copy">
+              <span class="chat-display-menu__copy">
                 <span>自动换行</span>
                 <small>按消息宽度折行，减少横向滚动</small>
               </span>
               <svg
                 v-if="'wrap' === chatView.tableMode"
-                class="chat-format-menu__check"
+                class="chat-display-menu__check"
                 viewBox="0 0 16 16"
                 width="13"
                 height="13"
@@ -207,18 +207,18 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
             <button
               type="button"
               role="menuitemradio"
-              class="chat-format-menu__option"
+              class="chat-display-menu__option"
               :class="{ 'is-selected': 'nowrap' === chatView.tableMode }"
               :aria-checked="'nowrap' === chatView.tableMode"
               @click="setTableMode('nowrap')"
             >
-              <span class="chat-format-menu__copy">
+              <span class="chat-display-menu__copy">
                 <span>不换行</span>
                 <small>保持表格宽度，横向滚动</small>
               </span>
               <svg
                 v-if="'nowrap' === chatView.tableMode"
-                class="chat-format-menu__check"
+                class="chat-display-menu__check"
                 viewBox="0 0 16 16"
                 width="13"
                 height="13"
@@ -237,9 +237,9 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
           </div>
         </div>
 
-        <div class="chat-format-menu__row" role="menuitem" tabindex="0" aria-haspopup="menu">
+        <div class="chat-display-menu__row" role="menuitem" tabindex="0" aria-haspopup="menu">
           <svg
-            class="chat-format-menu__icon"
+            class="chat-display-menu__icon"
             viewBox="0 0 16 16"
             width="15"
             height="15"
@@ -254,12 +254,12 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
               stroke-linejoin="round"
             />
           </svg>
-          <span class="chat-format-menu__copy">
+          <span class="chat-display-menu__copy">
             <span>代码块换行</span>
             <small>当前：{{ codeModeLabel }}</small>
           </span>
           <svg
-            class="chat-format-menu__arrow"
+            class="chat-display-menu__arrow"
             viewBox="0 0 12 12"
             width="11"
             height="11"
@@ -276,27 +276,27 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
           </svg>
 
           <div
-            class="chat-format-menu__submenu"
+            class="chat-display-menu__submenu"
             :class="{ 'is-right': 'right' === submenuSide }"
             role="menu"
             aria-label="代码块换行"
           >
-            <div class="chat-format-menu__submenu-title">代码块显示方式</div>
+            <div class="chat-display-menu__submenu-title">代码块显示方式</div>
             <button
               type="button"
               role="menuitemradio"
-              class="chat-format-menu__option"
+              class="chat-display-menu__option"
               :class="{ 'is-selected': 'wrap' === chatView.codeMode }"
               :aria-checked="'wrap' === chatView.codeMode"
               @click="setCodeMode('wrap')"
             >
-              <span class="chat-format-menu__copy">
+              <span class="chat-display-menu__copy">
                 <span>自动换行</span>
                 <small>长代码按消息宽度折行，保留缩进</small>
               </span>
               <svg
                 v-if="'wrap' === chatView.codeMode"
-                class="chat-format-menu__check"
+                class="chat-display-menu__check"
                 viewBox="0 0 16 16"
                 width="13"
                 height="13"
@@ -315,18 +315,18 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
             <button
               type="button"
               role="menuitemradio"
-              class="chat-format-menu__option"
+              class="chat-display-menu__option"
               :class="{ 'is-selected': 'nowrap' === chatView.codeMode }"
               :aria-checked="'nowrap' === chatView.codeMode"
               @click="setCodeMode('nowrap')"
             >
-              <span class="chat-format-menu__copy">
+              <span class="chat-display-menu__copy">
                 <span>不换行</span>
                 <small>保持代码行宽，横向滚动查看</small>
               </span>
               <svg
                 v-if="'nowrap' === chatView.codeMode"
-                class="chat-format-menu__check"
+                class="chat-display-menu__check"
                 viewBox="0 0 16 16"
                 width="13"
                 height="13"
@@ -348,7 +348,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
         <button
           v-if="showReset"
           type="button"
-          class="chat-format-menu__reset"
+          class="chat-display-menu__reset"
           @click="resetSettings"
         >
           <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
@@ -369,7 +369,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
 </template>
 
 <style lang="scss" scoped>
-.chat-format-menu {
+.chat-display-menu {
   display: inline-flex;
 }
 
@@ -406,7 +406,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
 </style>
 
 <style lang="scss">
-.chat-format-menu-popover.el-popper {
+.chat-display-menu-popover.el-popper {
   padding: 6px;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 12px;
@@ -417,14 +417,14 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
   overflow: visible;
 }
 
-.chat-format-menu__panel {
+.chat-display-menu__panel {
   display: flex;
   flex-direction: column;
   gap: 2px;
   width: 100%;
 }
 
-.chat-format-menu__row {
+.chat-display-menu__row {
   position: relative;
   display: flex;
   width: 100%;
@@ -463,7 +463,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
   }
 }
 
-.chat-format-menu__icon {
+.chat-display-menu__icon {
   flex: none;
   box-sizing: border-box;
   width: 30px;
@@ -477,13 +477,13 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
     background-color 0.16s;
 }
 
-.chat-format-menu__row:hover .chat-format-menu__icon,
-.chat-format-menu__row:focus-within .chat-format-menu__icon {
+.chat-display-menu__row:hover .chat-display-menu__icon,
+.chat-display-menu__row:focus-within .chat-display-menu__icon {
   background: var(--el-color-primary-light-9);
   color: var(--el-color-primary);
 }
 
-.chat-format-menu__arrow {
+.chat-display-menu__arrow {
   flex: none;
   margin-left: 2px;
   color: var(--el-text-color-placeholder);
@@ -492,13 +492,13 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
     transform 0.16s;
 }
 
-.chat-format-menu__row:hover .chat-format-menu__arrow,
-.chat-format-menu__row:focus-within .chat-format-menu__arrow {
+.chat-display-menu__row:hover .chat-display-menu__arrow,
+.chat-display-menu__row:focus-within .chat-display-menu__arrow {
   color: var(--el-color-primary);
   transform: translateX(2px);
 }
 
-.chat-format-menu__submenu {
+.chat-display-menu__submenu {
   position: absolute;
   top: -6px;
   right: calc(100% + 6px);
@@ -544,15 +544,15 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
   }
 }
 
-.chat-format-menu__row:hover .chat-format-menu__submenu,
-.chat-format-menu__row:focus-within .chat-format-menu__submenu {
+.chat-display-menu__row:hover .chat-display-menu__submenu,
+.chat-display-menu__row:focus-within .chat-display-menu__submenu {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
   transform: translateX(0) scale(1);
 }
 
-.chat-format-menu__submenu-title {
+.chat-display-menu__submenu-title {
   padding: 4px 10px 6px;
   color: var(--el-text-color-placeholder);
   font-size: 11px;
@@ -561,7 +561,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
   letter-spacing: 0.04em;
 }
 
-.chat-format-menu__option {
+.chat-display-menu__option {
   display: flex;
   width: 100%;
   min-width: 0;
@@ -592,7 +592,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
   }
 }
 
-.chat-format-menu__copy {
+.chat-display-menu__copy {
   display: flex;
   min-width: 0;
   flex: 1;
@@ -612,13 +612,13 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
   }
 }
 
-.chat-format-menu__check {
+.chat-display-menu__check {
   flex: none;
   margin-left: 8px;
   color: var(--el-color-primary);
 }
 
-.chat-format-menu__reset {
+.chat-display-menu__reset {
   display: flex;
   width: 100%;
   height: 36px;

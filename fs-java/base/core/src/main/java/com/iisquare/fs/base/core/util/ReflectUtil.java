@@ -36,8 +36,15 @@ public class ReflectUtil {
      * @return 类的完整名称
      */
     public static List<String> getClassName(String packageName, boolean childPackage) {
-        List<String> fileNames = null;
-        ClassLoader loader = Thread.currentThread().getContextClassLoader();
+        return getClassName(packageName, childPackage, Thread.currentThread().getContextClassLoader());
+    }
+
+    /**
+     * 使用指定类加载器获取某包下所有类，供 Spark 等拥有独立 user classloader 的场景使用。
+     */
+    public static List<String> getClassName(String packageName, boolean childPackage, ClassLoader loader) {
+        if (null == loader) loader = ReflectUtil.class.getClassLoader();
+        List<String> fileNames = new ArrayList<>();
         String packagePath = packageName.replace(".", "/");
         URL url = loader.getResource(packagePath);
         if (url != null) {
@@ -47,7 +54,7 @@ public class ReflectUtil {
             } else if (type.equals("jar")) {
                 fileNames = getClassNameByJar(url.getPath(), childPackage);
             }
-        } else {
+        } else if (loader instanceof URLClassLoader) {
             fileNames = getClassNameByJars(((URLClassLoader) loader).getURLs(), packagePath, childPackage);
         }
         return fileNames;

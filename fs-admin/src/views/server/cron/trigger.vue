@@ -112,7 +112,7 @@ const handleCommand = (command: String, record: any) => {
       <form-search-item label="作业分组" prop="jobGroup">
         <el-input v-model="filters.group" clearable />
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

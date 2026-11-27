@@ -58,6 +58,10 @@ public abstract class JDBCConnector extends DatasourceConnector<Connection> {
         return type;
     }
 
+    public String driverClassName() {
+        return "";
+    }
+
     public String url(String database) {
         String host = config.at("/host").asText();
         int port = config.at("/port").asInt();

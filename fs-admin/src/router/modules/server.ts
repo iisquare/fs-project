@@ -22,6 +22,10 @@ export const layouts = [{
     meta: { title: '作业管理', permit: ['cron:job:'] },
     component: () => import('@/views/server/cron/job.vue')
   }, {
+    path: '/server/cron/rpcJob',
+    meta: { title: 'RPC作业', permit: ['cron:job:'] },
+    component: () => import('@/views/server/cron/rpcJob.vue')
+  }, {
     path: '/server/cron/trigger',
     meta: { title: '作业调度', permit: ['cron::'] },
     component: () => import('@/views/server/cron/trigger.vue')

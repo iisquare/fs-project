@@ -37,6 +37,24 @@ export default {
   triggerCommand (param: any, tips = {}) {
     return this.post('/trigger/command', param, tips)
   },
+  rpcJobList (param: any, tips = {}) {
+    return this.post('/rpcJob/list', param, tips)
+  },
+  rpcJobInfo (param: any, tips = {}) {
+    return this.post('/rpcJob/info', param, tips)
+  },
+  rpcJobSave (param: any, tips = {}) {
+    return this.post('/rpcJob/save', param, tips)
+  },
+  rpcJobTrigger (param: any, tips = {}) {
+    return this.post('/rpcJob/trigger', param, tips)
+  },
+  rpcJobCommand (param: any, tips = {}) {
+    return this.post('/rpcJob/command', param, tips)
+  },
+  rpcJobDelete (jobs: any, tips = {}) {
+    return this.post('/rpcJob/delete', { jobs }, tips)
+  },
   flowInfo (param: any, tips = {}) {
     return this.post('/flow/info', param, tips)
   },

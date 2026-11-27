@@ -16,8 +16,4 @@ export default {
   medicineBox,
   safetyCertificate,
   solution,
-  'cloud-sync': cloudSync,
-  'file-protect': fileProtect,
-  'medicine-box': medicineBox,
-  'safety-certificate': safetyCertificate,
 }

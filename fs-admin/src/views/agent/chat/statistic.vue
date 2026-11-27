@@ -399,7 +399,7 @@ onBeforeUnmount(() => {
         <form-search-item label="用户" prop="uid">
           <form-select v-model="filter.uid" :callback="UserApi.list" clearable placeholder="全部用户" />
         </form-search-item>
-        <form-search-item>
+        <form-search-item actions>
           <el-button type="primary" :icon="Search" @click="handleSearch">查询</el-button>
           <el-button @click="handleReset">重置</el-button>
         </form-search-item>

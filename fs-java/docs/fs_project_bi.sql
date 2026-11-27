@@ -34,7 +34,6 @@ CREATE TABLE `fs_bi_cluster` (
   `id` int NOT NULL AUTO_INCREMENT COMMENT '主键',
   `name` varchar(255) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '集群名称',
   `engine` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '计算引擎：spark / flink',
-  `mode` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT 'local' COMMENT '运行模式：local / remote',
   `content` text CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL COMMENT '连接与提交配置，JSON格式',
   `sort` int NOT NULL DEFAULT '0' COMMENT '排序',
   `status` tinyint NOT NULL DEFAULT '1' COMMENT '状态：1-启用，2-禁用，-1-已删除',
@@ -45,8 +44,7 @@ CREATE TABLE `fs_bi_cluster` (
   `updated_time` bigint NOT NULL DEFAULT '0' COMMENT '修改时间',
   PRIMARY KEY (`id`) USING BTREE,
   UNIQUE KEY `uk_name` (`name`) USING BTREE,
-  KEY `idx_engine` (`engine`) USING BTREE,
-  KEY `idx_mode` (`mode`) USING BTREE
+  KEY `idx_engine` (`engine`) USING BTREE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 ROW_FORMAT=DYNAMIC COMMENT='计算集群配置';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
@@ -317,12 +315,25 @@ CREATE TABLE `fs_bi_diagram` (
   `engine` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '计算引擎',
   `model` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '处理模式',
   `cluster_id` int NOT NULL DEFAULT '0' COMMENT '计算集群',
+  `resource_amount` int NOT NULL DEFAULT '0' COMMENT '申请资源数量：Spark-cores/Flink-slots，0-由引擎决定',
   `content` text CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL COMMENT '计算规则有向无环图',
   `expression` varchar(120) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '定时调度Cron表达式',
   `schedule` tinyint NOT NULL DEFAULT '0' COMMENT '是否启用定时调度：1-是，0-否',
   `notify` text CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL COMMENT '消息通知配置',
   `auto_recover` tinyint NOT NULL DEFAULT '0' COMMENT '是否自动恢复：1-是，0-否',
   `max_retry` int NOT NULL DEFAULT '0' COMMENT '自动恢复最大次数',
+  `checkpoint_enabled` tinyint NOT NULL DEFAULT '0' COMMENT '是否显式启用检查点：1-是，0-否',
+  `checkpoint_mode` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT 'EXACTLY_ONCE' COMMENT '检查点语义：EXACTLY_ONCE / AT_LEAST_ONCE',
+  `checkpoint_path` varchar(1024) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '流式任务持久化检查点目录',
+  `checkpoint_interval` int NOT NULL DEFAULT '0' COMMENT '检查点间隔，单位毫秒',
+  `checkpoint_timeout` int NOT NULL DEFAULT '600000' COMMENT '单次检查点超时，单位毫秒',
+  `checkpoint_min_pause` int NOT NULL DEFAULT '0' COMMENT '两次检查点最小间隔，单位毫秒',
+  `checkpoint_max_concurrent` int NOT NULL DEFAULT '1' COMMENT '最大并发检查点数',
+  `checkpoint_tolerable_failures` int NOT NULL DEFAULT '0' COMMENT '容忍连续检查点失败次数',
+  `checkpoint_retention` varchar(64) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT 'RETAIN_ON_CANCELLATION' COMMENT '外部化检查点保留策略',
+  `checkpoint_unaligned` tinyint NOT NULL DEFAULT '0' COMMENT '是否启用非对齐检查点：1-是，0-否',
+  `checkpoint_max_retained` int NOT NULL DEFAULT '1' COMMENT '最大保留检查点数',
+  `checkpoint_interval_during_backlog` int NOT NULL DEFAULT '0' COMMENT '积压期间检查点间隔，单位毫秒',
   `last_time` bigint NOT NULL DEFAULT '0' COMMENT '最近调度时间',
   `next_time` bigint NOT NULL DEFAULT '0' COMMENT '下次调度时间',
   `sort` int NOT NULL DEFAULT '0' COMMENT '排序',
@@ -349,6 +360,10 @@ CREATE TABLE `fs_bi_job` (
   `id` int NOT NULL AUTO_INCREMENT COMMENT '主键',
   `diagram_id` int NOT NULL DEFAULT '0' COMMENT '编排流程',
   `cluster_id` int NOT NULL DEFAULT '0' COMMENT '计算集群',
+  `deployment_id` int NOT NULL DEFAULT '0' COMMENT '流式部署',
+  `attempt_no` int NOT NULL DEFAULT '0' COMMENT '部署内运行序号',
+  `parent_job_id` int NOT NULL DEFAULT '0' COMMENT '恢复来源运行',
+  `request_id` varchar(64) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci DEFAULT NULL COMMENT '幂等提交标识',
   `name` varchar(255) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '作业名称',
   `engine` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '计算引擎',
   `model` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '处理模式',
@@ -363,8 +378,11 @@ CREATE TABLE `fs_bi_job` (
   `content` longtext CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL COMMENT '编排快照',
   `outputs` longtext CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL COMMENT '调试输出结果',
   `result` text CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL COMMENT '提交/状态原始结果',
+  `checkpoint_path` varchar(1024) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '最近可用检查点或恢复点',
+  `checkpoint_time` bigint NOT NULL DEFAULT '0' COMMENT '最近检查点完成时间',
   `start_time` bigint NOT NULL DEFAULT '0' COMMENT '开始时间',
   `end_time` bigint NOT NULL DEFAULT '0' COMMENT '结束时间',
+  `synced_time` bigint NOT NULL DEFAULT '0' COMMENT '最近远程状态同步时间',
   `created_uid` int NOT NULL DEFAULT '0' COMMENT '创建者',
   `created_time` bigint NOT NULL DEFAULT '0' COMMENT '创建时间',
   `updated_uid` int NOT NULL DEFAULT '0' COMMENT '修改者',
@@ -372,9 +390,44 @@ CREATE TABLE `fs_bi_job` (
   PRIMARY KEY (`id`) USING BTREE,
   KEY `idx_diagram_id` (`diagram_id`) USING BTREE,
   KEY `idx_cluster_id` (`cluster_id`) USING BTREE,
+  KEY `idx_deployment_id` (`deployment_id`) USING BTREE,
+  KEY `idx_parent_job_id` (`parent_job_id`) USING BTREE,
   KEY `idx_state` (`state`) USING BTREE,
-  KEY `idx_start_time` (`start_time`) USING BTREE
+  KEY `idx_start_time` (`start_time`) USING BTREE,
+  UNIQUE KEY `uk_request_id` (`request_id`) USING BTREE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 ROW_FORMAT=DYNAMIC COMMENT='计算作业运行记录';
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
+-- Table structure for table `fs_bi_deployment`
+--
+
+DROP TABLE IF EXISTS `fs_bi_deployment`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `fs_bi_deployment` (
+  `id` int NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `diagram_id` int NOT NULL DEFAULT '0' COMMENT '编排流程',
+  `cluster_id` int NOT NULL DEFAULT '0' COMMENT '计算集群',
+  `name` varchar(255) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '部署名称',
+  `engine` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '计算引擎',
+  `model` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '处理模式',
+  `desired_state` varchar(32) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT 'STOPPED' COMMENT '管控状态：RUNNING-在管控列表，STOPPED-已移出',
+  `active_job_id` int NOT NULL DEFAULT '0' COMMENT '当前活动运行',
+  `last_job_id` int NOT NULL DEFAULT '0' COMMENT '最近运行',
+  `checkpoint_path` varchar(1024) CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL DEFAULT '' COMMENT '持久化检查点目录',
+  `checkpoint_interval` int NOT NULL DEFAULT '0' COMMENT '检查点间隔，单位毫秒',
+  `last_sync_time` bigint NOT NULL DEFAULT '0' COMMENT '最近对账时间',
+  `last_error` text CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL COMMENT '最近错误',
+  `created_uid` int NOT NULL DEFAULT '0' COMMENT '创建者',
+  `created_time` bigint NOT NULL DEFAULT '0' COMMENT '创建时间',
+  `updated_uid` int NOT NULL DEFAULT '0' COMMENT '修改者',
+  `updated_time` bigint NOT NULL DEFAULT '0' COMMENT '修改时间',
+  PRIMARY KEY (`id`) USING BTREE,
+  UNIQUE KEY `uk_diagram_cluster` (`diagram_id`,`cluster_id`) USING BTREE,
+  KEY `idx_desired_state` (`desired_state`) USING BTREE,
+  KEY `idx_active_job_id` (`active_job_id`) USING BTREE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 ROW_FORMAT=DYNAMIC COMMENT='流式计算部署';
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --

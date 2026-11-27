@@ -59,6 +59,15 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
     @Override
     public Void process() throws Exception {
         Dataset<Row> dataset = SparkUtil.union(inputs(SparkTypes.DATASET));
+        write(dataset);
+        return null;
+    }
+
+    /**
+     * 写入一个已物化的批次。流式节点在 foreachBatch 中复用同一套写入语义。
+     */
+    protected void write(Dataset<Row> dataset) throws Exception {
+        if (null == dataset) return;
         if (!"upsert".equals(mode)) {
             Map<String, String> config = new LinkedHashMap<>();
             config.put("url", url);
@@ -68,10 +77,9 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
             config.put("batchsize", String.valueOf(batchSize));
             dataset.write().format("jdbc").mode(mode).options(config)
                     .option("dbtable", table).save();
-            return null;
+            return;
         }
         upsert(dataset);
-        return null;
     }
 
     private void upsert(Dataset<Row> dataset) throws Exception {

@@ -12,13 +12,18 @@
  * （右侧小按钮在文件夹中定位，悬浮提示给出完整路径），回复正文与工具调用里的路径同理
  * （见 ChatMarkdown 的链接拦截与 ToolCallList 的文件卡片）。
  */
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue'
 import { ElMessage } from 'element-plus'
 import ChatMarkdown from './ChatMarkdown.vue'
 import ToolCallList from './ToolCallList.vue'
 import { formatDuration, formatMessageTime } from '@renderer/utils/TimeUtil'
 import FileActionUtil from '@renderer/utils/FileActionUtil'
+import type { FileContextMenuHandle } from '@renderer/core/FileContext'
+import { useDeliveryFiles } from '@renderer/core/DeliveryFiles'
+import { deliveredTimeline, type ChatFileRef } from '@renderer/core/FileRefs'
 import type { ChatMessage, ChatRound, ChatToolCall } from '@renderer/stores/chat'
+import { useChatViewStore } from '@renderer/stores/chatView'
+import FileContextMenu from './FileContextMenu.vue'
 
 const props = defineProps<{
   message: ChatMessage
@@ -40,8 +45,26 @@ const emit = defineEmits<{
   regenerate: []
 }>()
 
+const chatView = useChatViewStore()
+const bubbleStyle = computed<CSSProperties>(() => {
+  const scale = Math.max(0.1, chatView.zoom / 100)
+  return {
+    '--chat-bubble-font-size': `${chatView.fontSize * scale}px`,
+    '--chat-bubble-line-height': String(chatView.lineHeight)
+  } as CSSProperties
+})
+
 const isUser = computed(() => 'user' === props.message.role)
 const streaming = computed(() => 'running' === props.message.status)
+/** 这条助手回复的最终交付物：只列回复正文明确点到的文件，过程文件留在右侧汇总 */
+const timeline = computed(() =>
+  isUser.value ? [] : deliveredTimeline([props.message]).filter((file) => file.final)
+)
+/** 历史记录可能没存目录标记，显示时再按当前磁盘类型过滤一次 */
+const delivered = useDeliveryFiles(
+  () => timeline.value,
+  () => String(props.projectId ?? '')
+)
 /** 有内容的轮次：空轮次（既没调工具也没输出）不占位 */
 const rounds = computed<ChatRound[]>(() =>
   (props.message.rounds ?? []).filter(
@@ -138,6 +161,7 @@ const streamingText = computed(() => {
 
 const copied = ref(false)
 const previewOpening = ref(false)
+const fileContextMenuRef = ref<FileContextMenuHandle | null>(null)
 /** 编辑态：改完重新发送会新起一条分支，原提问与原回复都保留 */
 const editing = ref(false)
 const draft = ref('')
@@ -146,7 +170,6 @@ const draft = ref('')
  * 这里按实际 DOM 高度判断（与 .chat-content.is-collapsed 的 max-height 对齐），
  * 窗口或文件区改变气泡宽度后，行数变化也能同步更新按钮。
  */
-const USER_CONTENT_COLLAPSED_HEIGHT = 177
 const userContentRef = ref<HTMLElement | null>(null)
 const userContentOverflowing = ref(false)
 const userContentExpanded = ref(false)
@@ -154,8 +177,12 @@ let userContentObserver: ResizeObserver | null = null
 
 function measureUserContent(): void {
   const content = userContentRef.value
+  const lineHeight = content
+    ? Number.parseFloat(window.getComputedStyle(content).lineHeight)
+    : chatView.fontSize * chatView.lineHeight
+  const collapsedHeight = (Number.isFinite(lineHeight) ? lineHeight : 22) * 8
   userContentOverflowing.value = Boolean(
-    content && !editing.value && content.scrollHeight > USER_CONTENT_COLLAPSED_HEIGHT
+    content && !editing.value && content.scrollHeight > collapsedHeight
   )
   if (!userContentOverflowing.value) userContentExpanded.value = false
 }
@@ -170,7 +197,13 @@ function observeUserContent(): void {
 }
 
 watch(
-  () => [props.message.content, editing.value],
+  () => [
+    props.message.content,
+    editing.value,
+    chatView.fontSize,
+    chatView.lineHeight,
+    chatView.zoom
+  ],
   async () => {
     await nextTick()
     observeUserContent()
@@ -197,6 +230,49 @@ function openMention(mention: { path: string }): void {
 /** 在文件夹中定位这个引用 */
 function revealMention(mention: { path: string }): void {
   FileActionUtil.reveal(String(props.projectId ?? ''), mention.path)
+}
+
+/** @ 引用同样走文件右键菜单；技能路径一定是目录，普通文件引用留给主进程判断 */
+function showMentionContext(
+  event: MouseEvent,
+  mention: { type: string; name: string; path: string }
+): void {
+  fileContextMenuRef.value?.open(
+    event,
+    {
+      kind: 'local',
+      name: mention.name || mention.path,
+      path: mention.path,
+      dir: 'skill' === mention.type ? true : undefined
+    },
+    String(props.projectId ?? '')
+  )
+}
+
+/** 打开交付清单里的一项本机文件 / 目录 */
+function openRef(ref: ChatFileRef): void {
+  FileActionUtil.open(String(props.projectId ?? ''), ref.path)
+}
+
+/** 在文件夹中定位交付清单里的一项 */
+function revealRef(ref: ChatFileRef): void {
+  FileActionUtil.reveal(String(props.projectId ?? ''), ref.path)
+}
+
+/** 整行文件卡片可拖出窗口；服务端交付地址仍按普通链接拖放 */
+function dragRef(ref: ChatFileRef, event: DragEvent): void {
+  FileActionUtil.dragOut(event, String(props.projectId ?? ''), ref.path)
+}
+
+/** 交付清单与正文链接、工具文件卡片共用文件右键菜单 */
+function showRefContext(event: MouseEvent, ref: ChatFileRef): void {
+  fileContextMenuRef.value?.open(
+    event,
+    ref.url
+      ? { kind: 'remote', name: ref.name, url: ref.url }
+      : { kind: 'local', name: ref.name, path: ref.path, dir: ref.dir },
+    String(props.projectId ?? '')
+  )
 }
 
 function startEdit(): void {
@@ -258,7 +334,7 @@ async function openPreview(): Promise<void> {
 <template>
   <div class="chat-message" :class="isUser ? 'is-user' : 'is-assistant'">
     <div class="chat-main">
-      <div class="chat-bubble">
+      <div class="chat-bubble" :style="bubbleStyle">
         <!-- 用户提问：原文 + @ 引用回显 -->
         <template v-if="isUser">
           <div
@@ -300,6 +376,7 @@ async function openPreview(): Promise<void> {
                 class="mention-chip"
                 :class="`is-${mention.type}`"
                 @click="openMention(mention)"
+                @contextmenu="showMentionContext($event, mention)"
               >
                 <svg
                   class="mention-icon"
@@ -454,6 +531,97 @@ async function openPreview(): Promise<void> {
             <span class="chat-streaming-dot" />
             <span>{{ streamingText }}</span>
           </div>
+          <!-- 最终交付：只列这条回复正文明确点到的文件，过程文件留在右侧汇总 -->
+          <section v-if="delivered.length" class="chat-deliveries" aria-label="本轮交付文件">
+            <div class="delivery-head">
+              <span class="delivery-title">交付文件</span>
+              <span class="delivery-meta">{{ delivered.length }} 个</span>
+            </div>
+            <ul class="delivery-list">
+              <li
+                v-for="file in delivered"
+                :key="file.url || file.path"
+                class="delivery-row"
+                :draggable="!file.url"
+                @dragstart="dragRef(file, $event)"
+                @contextmenu="showRefContext($event, file)"
+              >
+                <a
+                  v-if="file.url"
+                  class="delivery-main"
+                  :href="file.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="file.url"
+                >
+                  <svg
+                    class="delivery-icon"
+                    viewBox="0 0 16 16"
+                    width="12"
+                    height="12"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d="M6.4 1.8h3.2l2.6 2.6v7.8a1 1 0 0 1-1 1H4.8a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.1"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span class="delivery-name">{{ file.name }}</span>
+                  <span class="delivery-tag">外部地址</span>
+                </a>
+                <button
+                  v-else
+                  type="button"
+                  class="delivery-main"
+                  :title="file.path"
+                  @click="openRef(file)"
+                >
+                  <svg
+                    class="delivery-icon"
+                    viewBox="0 0 16 16"
+                    width="12"
+                    height="12"
+                    aria-hidden="true"
+                  >
+                    <path
+                      v-if="file.dir"
+                      d="M1.9 3.5h3.9l1.2 1.6h7.1v7.2a.8.8 0 0 1-.8.8H2.7a.8.8 0 0 1-.8-.8z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.1"
+                      stroke-linejoin="round"
+                    />
+                    <path
+                      v-else
+                      d="M6.4 1.8h3.2l2.6 2.6v7.8a1 1 0 0 1-1 1H4.8a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1z"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.1"
+                      stroke-linejoin="round"
+                    />
+                  </svg>
+                  <span class="delivery-name">{{ file.name }}</span>
+                  <span class="delivery-path">{{ file.path }}</span>
+                </button>
+                <el-tooltip v-if="!file.url" content="在文件夹中显示" placement="top">
+                  <button type="button" class="delivery-reveal" @click="revealRef(file)">
+                    <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                      <path
+                        d="M1.9 3.5h3.9l1.2 1.6h7.1v7.2a.8.8 0 0 1-.8.8H2.7a.8.8 0 0 1-.8-.8z"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.1"
+                        stroke-linejoin="round"
+                      />
+                    </svg>
+                  </button>
+                </el-tooltip>
+              </li>
+            </ul>
+          </section>
         </template>
       </div>
       <!-- 气泡下方：复制 / 新窗口预览 / 编辑 / 重新生成 / 分支切换 / 异常状态 / 时间 -->
@@ -596,6 +764,7 @@ async function openPreview(): Promise<void> {
         <span v-if="timeText" class="chat-time">{{ timeText }}</span>
       </div>
     </div>
+    <FileContextMenu ref="fileContextMenuRef" />
   </div>
 </template>
 
@@ -645,15 +814,15 @@ async function openPreview(): Promise<void> {
 }
 
 .chat-content {
-  font-size: 13px;
-  line-height: 1.7;
+  font-size: var(--chat-bubble-font-size, 13px);
+  line-height: var(--chat-bubble-line-height, 1.7);
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--el-text-color-primary);
 
-  /* 长提问收起 8 行；高度与 USER_CONTENT_COLLAPSED_HEIGHT 保持一致 */
+  /* 长提问按当前行高收起 8 行，后续调整字号或行距时仍保持一致的折叠口径 */
   &.is-collapsed {
-    max-height: calc(1.7em * 8);
+    max-height: calc(var(--chat-bubble-line-height, 1.7) * 8em);
     overflow: hidden;
   }
 
@@ -929,6 +1098,138 @@ async function openPreview(): Promise<void> {
   }
 }
 
+/* 本轮交付：贴着回复正文的末尾，保持成薄薄一段清单，不抢正文的视觉重量 */
+.chat-deliveries {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.delivery-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px 3px;
+}
+
+.delivery-title {
+  flex: none;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
+}
+
+.delivery-meta {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--el-text-color-placeholder);
+}
+
+.delivery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.delivery-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  border-radius: 6px;
+
+  &:hover {
+    background: var(--el-fill-color-light);
+
+    .delivery-reveal {
+      opacity: 1;
+    }
+  }
+}
+
+.delivery-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  padding: 3px 5px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-regular);
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+
+  &:hover .delivery-name {
+    color: var(--el-color-primary);
+  }
+}
+
+.delivery-icon {
+  flex: none;
+  color: var(--el-text-color-placeholder);
+}
+
+.delivery-name {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.delivery-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--el-text-color-placeholder);
+}
+
+.delivery-tag {
+  flex: none;
+  margin-left: auto;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 11px;
+  color: var(--el-text-color-placeholder);
+  background: var(--el-fill-color);
+}
+
+.delivery-reveal {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 2px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--el-text-color-placeholder);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    color 0.2s,
+    opacity 0.2s;
+
+  &:hover {
+    color: var(--el-color-primary);
+  }
+}
+
 @keyframes chat-pulse {
   0%,
   100% {
@@ -1057,8 +1358,8 @@ async function openPreview(): Promise<void> {
     border: none;
     box-shadow: none;
     background: transparent;
-    font-size: 13px;
-    line-height: 1.7;
+    font-size: var(--chat-bubble-font-size, 13px);
+    line-height: var(--chat-bubble-line-height, 1.7);
   }
 
   .chat-edit-tools {

@@ -128,6 +128,22 @@ Dataset<Row> dataset = ExcelUtil.read(
 }
 ```
 
+设计器中也可以把 Excel 上传到文件服务，或选择历史上传文件。此时流程只保存
+`fileId`，运行时 BI 服务会动态换取远程访问地址并覆盖本次执行的 `path`：
+
+```json
+{
+  "fileId": "a1b2c3d4e5f6",
+  "fileName": "订单.xlsx",
+  "path": "",
+  "dataAddress": "'Sheet1'!",
+  "header": true
+}
+```
+
+HTTP/HTTPS 地址由 `ExcelUtil` 直接读取，以完整保留签名地址中的查询参数；
+本地文件和 HDFS/S3 地址仍交给 Hadoop FileSystem 处理。
+
 Excel 会先由 Driver 读取，再创建 Dataset，适用于配置导入、调试和中小规模数据。
 当前不处理合并单元格、加密文件、复杂公式和超大工作簿；超大文件应优先转换为
 Parquet/CSV 后再进入 Spark。
@@ -145,6 +161,39 @@ gradle :app:spark:test -PrunSparkTests \
 - 正式运行时应配置可被计算节点访问的 `jarURI`，由 `JarClassLoader` 加载插件。
 - `JarClassLoader` 使用标准双亲委派；不要将框架主依赖重复打包进插件，否则可能因类型来自不同 Class 实例而导致校验失败。
 - 本地调试可使用 `SparkApplication.debug(uri)`，默认限制数据源读取 200 行；`SparkApplication.debug(uri, 0)` 表示不限制。
+
+## 本地调试
+
+### 配置
+- 配置文件
+```
+# vi conf/spark-defaults.conf
+spark.master                     spark://wsl:7077
+spark.master.rest.enabled        true
+spark.master.rest.port           6066
+```
+- 环境变量
+```
+# vi conf/spark-env.sh
+source ~/envs/jdk-17
+SPARK_PUBLIC_DNS=wsl
+SPARK_MASTER_HOST=wsl
+SPARK_MASTER_PORT=7077
+SPARK_MASTER_WEBUI_PORT=18080
+SPARK_LOCAL_HOSTNAME=wsl
+SPARK_WORKER_WEBUI_PORT=18081
+```
+### 运行
+- 启动
+```
+./sbin/start-master.sh
+./sbin/start-worker.sh spark://wsl:7077
+```
+- 停止
+```
+./sbin/stop-worker.sh
+./sbin/stop-master.sh
+```
 
 ## 参考
 - [Spark远程调用的几个坑](https://www.cnblogs.com/hanko/p/14086667.html)

@@ -19,6 +19,8 @@ export interface MarkdownOptions {
   knowledgeImage?: (id: string) => string
   /** 本机图片路径 → 可展示地址（解析期间占位图、失败默认图，由调用方保证） */
   localImage?: (path: string) => string
+  /** 设置后所有 Markdown 图片先渲染成该占位图，实际地址由调用方在渲染完成后异步装载 */
+  placeholderImage?: string
 }
 
 /** 知识库图片标识：kb: 之后是图片标识（正文里存成 `占位地址#kb:标识`，也兼容只带标识的写法） */
@@ -173,12 +175,54 @@ export function resolveMarkdownImages(text: string, options: MarkdownOptions = {
     const href = String(token.href ?? '')
     const id = options.knowledgeImage ? KNOWLEDGE_IMAGE.exec(href)?.[1] : null
     const path = options.localImage && !id ? localImagePath(href) : ''
-    const target = id ? options.knowledgeImage!(id) : path ? options.localImage!(path) : ''
+    const target =
+      options.placeholderImage ||
+      (id ? options.knowledgeImage!(id) : path ? options.localImage!(path) : '')
     if (!target) continue
     result += value.slice(cursor, start) + replaceImageTarget(raw, target)
     cursor = start + raw.length
   }
   return result + value.slice(cursor)
+}
+
+/**
+ * 正文图片的实际展示地址，按文档顺序返回。
+ *
+ * `resolveMarkdownImages` 可以把所有图片统一换成加载占位；渲染完成后用这里的地址逐张预加载，
+ * 成功再替换 DOM 中的 img，避免浏览器直接渲染尚未解析或没有权限的地址而产生裂图。
+ */
+export function markdownImageSources(text: string, options: MarkdownOptions = {}): string[] {
+  return imageTokens(String(text ?? '')).map((token) => {
+    const href = String(token.href ?? '')
+    const id = options.knowledgeImage ? KNOWLEDGE_IMAGE.exec(href)?.[1] : null
+    if (id) return options.knowledgeImage!(id)
+    const path = options.localImage ? localImagePath(href) : ''
+    return path ? options.localImage!(path) : href
+  })
+}
+
+export interface MarkdownImageRef {
+  /** 正文里写的原始目的地 */
+  href: string
+  /** 图片说明文字 */
+  name: string
+  /** 本机图片路径；非本机图片为空 */
+  localPath: string
+  /** 知识库图片标识；其它图片为空 */
+  knowledgeId: string
+}
+
+/** 与渲染顺序一一对应的图片目标：右键菜单据此判断本机图片、知识库图片与普通外链图片 */
+export function markdownImageRefs(text: string): MarkdownImageRef[] {
+  return imageTokens(String(text ?? '')).map((token) => {
+    const href = String(token.href ?? '')
+    return {
+      href,
+      name: String(token.text ?? '').trim(),
+      localPath: localImagePath(href),
+      knowledgeId: KNOWLEDGE_IMAGE.exec(href)?.[1] ?? ''
+    }
+  })
 }
 
 /** 只替换图片目的地，保留说明文字、括号写法和可选标题 */

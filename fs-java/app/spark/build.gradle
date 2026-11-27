@@ -75,12 +75,43 @@ dependencies {
     api group: 'org.apache.spark', name: 'spark-streaming-kafka-0-10_' + scalaVersion, version: sparkVersion
 
     api group: 'org.postgresql', name: 'postgresql', version: postgresqlVersion
+    api group: 'com.dameng', name: 'DmJdbcDriver18', version: damengVersion
     api group: 'com.clickhouse', name: 'clickhouse-jdbc', version: '0.4.6'
     api group: 'org.neo4j.driver', name: 'neo4j-java-driver', version: neo4jVersion
 
     implementation group: 'org.apache.poi', name: 'poi-ooxml', version: poiVersion
 
     testImplementation project(':base:test')
+}
+
+jar {
+    manifest {
+        attributes(
+            "Manifest-Version": 1.0
+        )
+    }
+    from {
+        fileTree(dir: '../../base/core/build/libs', include: ['*.jar']).collect {
+            it.isDirectory() ? it : zipTree(it)
+        }
+    }
+    from {
+        fileTree(dir: '../../base/dag/build/libs', include: ['*.jar']).collect {
+            it.isDirectory() ? it : zipTree(it)
+        }
+    }
+}
+
+jar.dependsOn project(':base:core').getTasks().getByName('jar')
+jar.dependsOn project(':base:dag').getTasks().getByName('jar')
+
+jars.doLast { // 基础模块已嵌入应用 JAR，不再作为运行时依赖单独发布
+    FileTree tree = fileTree(dir: 'build/opt')
+    tree.each { File file ->
+        if (file.getName().startsWith(rootProject.name + '-base-')) {
+            delete file
+        }
+    }
 }
 
 test {

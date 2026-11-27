@@ -4,12 +4,15 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.app.spark.core.SparkRunner;
 import com.iisquare.fs.base.core.util.DPUtil;
+import com.iisquare.fs.base.core.util.ReflectUtil;
 import com.iisquare.fs.base.dag.DAGCore;
 import com.iisquare.fs.base.dag.core.DAGNode;
 import com.iisquare.fs.base.dag.util.DAGUtil;
 import org.apache.spark.SparkConf;
 import org.apache.spark.sql.SparkSession;
 
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public class SparkApplication {
@@ -37,7 +40,7 @@ public class SparkApplication {
         if (null != debugLimit && diagram instanceof ObjectNode root) {
             root.put("debugLimit", debugLimit);
         }
-        Map<String, Class<? extends DAGNode<?>>> nodes = DAGUtil.scanNodes(
+        Map<String, Class<? extends DAGNode<?>>> nodes = scanNodes(
                 SparkApplication.class.getPackage().getName() + ".node",
                 SparkApplication.class.getPackage().getName() + ".batch",
                 SparkApplication.class.getPackage().getName() + ".stream",
@@ -55,6 +58,30 @@ public class SparkApplication {
                 session.streams().awaitAnyTermination();
             }
         }
+    }
+
+    /**
+     * 使用 Spark 作业自身的 user classloader 注册节点。
+     *
+     * 驱动线程的上下文类加载器可能已被重置，且 SPARK_HOME/jars 中的框架
+     * 类会先于 --jars 由父类加载器加载，因此不能使用 Class.forName 的默认加载器。
+     */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Class<? extends DAGNode<?>>> scanNodes(String... packages)
+            throws ClassNotFoundException {
+        ClassLoader loader = SparkApplication.class.getClassLoader();
+        Map<String, Class<? extends DAGNode<?>>> nodes = new LinkedHashMap<>();
+        for (String pkg : packages) {
+            List<String> list = ReflectUtil.getClassName(pkg);
+            for (String item : list) {
+                Class<?> cls = Class.forName(item, true, loader);
+                if (!DAGNode.class.isAssignableFrom(cls)) continue;
+                String name = cls.getSimpleName();
+                if (!name.endsWith("Node")) continue;
+                nodes.put(name.substring(0, name.length() - 4), (Class<? extends DAGNode<?>>) cls);
+            }
+        }
+        return nodes;
     }
 
 }

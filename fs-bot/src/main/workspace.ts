@@ -148,6 +148,12 @@ export interface WorkspaceMatch {
   text: string
 }
 
+/** 路径当前类型：只给交付清单过滤目录，不读取文件内容 */
+export interface WorkspacePathKind {
+  path: string
+  dir: boolean
+}
+
 /** 文本替换的范围：行号 1 起、闭区间（都省略就是整个文件）；all 表示范围内的全部命中都替换 */
 export interface WorkspaceReplaceScope {
   startLine?: number
@@ -749,6 +755,31 @@ export class WorkspaceManager {
     return this.entries(projectId, target.path)
   }
 
+  /**
+   * 判断一组路径当前是文件还是目录。
+   *
+   * 只用于展示历史交付清单：旧消息没有记录真实类型，目录路径也未必带结尾分隔符。
+   * 这里只做路径归一与 stat，不读内容、不触发工作区外的访问审批；不存在的路径不返回，
+   * 调用方保留原记录，避免文件被删后整项从历史里消失。
+   */
+  classify(projectId: string, paths: string[]): WorkspacePathKind[] {
+    const result: WorkspacePathKind[] = []
+    const seen = new Set<string>()
+    for (const raw of paths ?? []) {
+      const path = String(raw ?? '').trim()
+      if (!path || seen.has(path)) continue
+      seen.add(path)
+      try {
+        const target = this.absolute(projectId, path)
+        if (!existsSync(target)) continue
+        result.push({ path, dir: statSync(target).isDirectory() })
+      } catch {
+        // 相对路径在无项目目录时无法归一；保留原项，由界面按文件展示
+      }
+    }
+    return result
+  }
+
   /** 列出已经鉴权过的目录：引用（reference）也用这里，避免同一路径被鉴权两次（会重复弹批准） */
   private entries(projectId: string, path: string): WorkspaceNode[] {
     const target = { path: resolve(String(path ?? '')) }
@@ -844,12 +875,43 @@ export class WorkspaceManager {
     return { ok: true, path: target.path }
   }
 
-  /** 在系统文件管理器中定位这个文件 / 目录：可执行文件用它代替直接打开，任何文件都点得动 */
+  /**
+   * 在系统文件管理器中定位这个文件 / 目录。
+   *
+   * 路径还在时沿用 showItemInFolder，文件管理器会打开父目录并选中目标；文件已被删除时
+   * 不能再用这一调用（Shell 找不到目标就不会打开任何窗口），改为直接打开仍存在的父目录。
+   */
   async reveal(projectId: string, path: string): Promise<WorkspaceOpenResult> {
-    const target = this.locate(projectId, path)
-    if (target.message) return { ok: false, path: target.path, message: target.message }
-    shell.showItemInFolder(target.path)
-    return { ok: true, path: target.path }
+    let target = ''
+    try {
+      target = this.absolute(projectId, path)
+    } catch (error) {
+      return { ok: false, path: String(path ?? '').trim(), message: reason(error) }
+    }
+    if (existsSync(target)) {
+      shell.showItemInFolder(target)
+      return { ok: true, path: target }
+    }
+
+    const parent = dirname(target)
+    let parentAvailable = false
+    try {
+      parentAvailable = existsSync(parent) && statSync(parent).isDirectory()
+    } catch {
+      parentAvailable = false
+    }
+    if (!parentAvailable) {
+      return {
+        ok: false,
+        path: target,
+        message: `目标及其所在目录都不存在（可能已被移动或删除）：${target}`
+      }
+    }
+    const failure = await shell.openPath(parent)
+    if (failure) {
+      return { ok: false, path: target, message: `打开所在目录失败：${failure}` }
+    }
+    return { ok: true, path: target }
   }
 
   /**

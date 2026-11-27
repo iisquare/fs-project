@@ -488,15 +488,17 @@ POST /knowledgeImage/url
   调用远端 MCP 时按客户端填写的端点类型原样发送：路径以 `/sse` 结尾只走 SSE，其它端点（如 `/mcp`）
   只走流式 HTTP POST；协议探测或首发请求失败时直接返回失败，不自动切换传输或换地址重试。
   - **用户鉴权**：`webSearch`、`webFetch`、`multimodalAnalyze` 在工具方法入口通过
-    `ToolSessionSupport.requireSession()` 校验调用方登录会话（`x-auth-token` 或
-    `Authorization: Bearer`）；没有会话、会话过期或用户不可用时直接报错。
-    MCP 的初始化与 `tools/list` 不做端点拦截，鉴权只落在真正执行工具的 `tools/call` 上。
+    `ToolSessionSupport.execute()` 统一鉴权。优先使用 `x-api-key` 校验 Agent API Key；
+    未带 API Key 时继续兼容登录会话（Cookie、`Authorization: Bearer` 或 `x-auth-token`）。
+    API Key 同时携带有效用户会话时，按会话用户计算生效用户并代理记账；密钥无效、过期、
+    禁用或用户不可用时直接报错，不回退到会话。MCP 的初始化与 `tools/list` 不做端点拦截，
+    鉴权只落在真正执行工具的 `tools/call` 上。`x-trace-id` 透传到 LM 用量记录。
   - **会话传递开关**：工具配置 `fs_agent_tool.pass_session`（页面「传递用户会话」）决定调用
     工具服务（MCP / OpenAPI）时是否补 `x-auth-token`。开关开启才传；关闭时不主动传，并剔除误填进认证 header
     的当前调用方会话值。不再按 URL 判断内部 / 外部服务。
     MCP `tools/call` 与 schema 工具的 HTTP 请求都使用同一个开关。
-    存量工具默认关闭；使用本服务自带的 `webSearch` / `webFetch` / `multimodalAnalyze` 时需要打开，
-    否则工具方法里的登录校验会直接拒绝调用。
+    存量工具默认关闭；使用本服务自带的 `webSearch` / `webFetch` / `multimodalAnalyze` 时，
+    可以直接在工具配置请求头里传 `x-api-key`，也可打开「传递用户会话」传 `x-auth-token`。
     调用记录里展示的 header 仍是配置原值，不会把自动补的会话回显给前端。
   - `multimodalAnalyze`：文件按内容（base64 文本 / 字节数组）、可访问地址或文件服务标识给出，
     不接受本机路径；文件上传走文件服务的 multipart 接口（前端上传后按 id 引用）。

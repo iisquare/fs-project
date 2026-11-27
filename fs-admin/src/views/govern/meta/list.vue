@@ -140,7 +140,7 @@ onMounted(() => refresh(true))
             <el-option label="字段" value="column" />
           </el-select>
         </form-search-item>
-        <form-search-item>
+        <form-search-item actions>
           <el-button type="primary" :loading="loading" @click="refresh(false)">检索</el-button>
           <el-button @click="filterRef?.resetFields()">重置</el-button>
         </form-search-item>

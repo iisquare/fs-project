@@ -1,6 +1,7 @@
 # BI(Business Intelligence，商业智能)
 
-数据矩阵、智能报表、自定义大屏。
+数据矩阵、智能报表、自定义大屏、SQL工作台、智能问数。
+如需对数据做用户角色隔离，可考虑增加工作空间，不同工作空间下的数据相互独立。
 
 ## 技术
 
@@ -25,6 +26,7 @@
 - 数据源仅配置数据存储服务，Excel和API单独管理。
 - 通过SQL创建数据集，支持定时任务持久化到Doris中用于加速查询。
 - 将数据源接入Trino中，数据集作为视图面向应用端提供服务。
+- 关系库支持 MySQL、Apache Doris、PostgreSQL 与达梦 DM8；达梦数据源的“数据库名”填写 schema，留空时使用登录用户默认 schema。
 - 智能查询可以配置数据集、数据集关联关系，由大模型生成SQL查询结果。
 - 数据集SQL支持内置变量：用户标识、用户名、用户昵称、角色（逗号分隔的多个ID、空时为0）。
 
@@ -122,9 +124,10 @@
 
 | 表 | 说明 |
 | --- | --- |
-| `fs_bi_cluster` | 计算集群配置（本地/远程 Spark、Flink），`content` 为 JSON 提交配置 |
-| `fs_bi_job` | 作业运行记录，用于状态追踪、预警与自动恢复 |
-| `fs_bi_diagram` | 追加 `cluster_id`、`expression`、`schedule`、`notify`、`auto_recover`、`max_retry`、`last_time`、`next_time` |
+| `fs_bi_cluster` | 远程 Spark/Flink 集群连接配置，`content` 为 JSON 提交配置；编排不选择集群即为本地执行 |
+| `fs_bi_deployment` | 流式计算部署/管控任务，`desired_state=RUNNING` 表示在管控列表，`STOPPED` 表示已移出管控 |
+| `fs_bi_job` | 作业运行实例，通过 `deployment_id`、`attempt_no`、`parent_job_id` 组成可追溯恢复链 |
+| `fs_bi_diagram` | 追加 `cluster_id`、`resource_amount`、`expression`、`schedule`、`notify`、`auto_recover`、`max_retry`、`checkpoint_enabled`、`checkpoint_path`、`checkpoint_interval` 及检查点高级参数、`last_time`、`next_time` |
 
 建表脚本见 `docs/fs-project-bi-job.sql`。
 
@@ -136,11 +139,12 @@ Flink（REST 提交）：
 {
   "submitType": "rest",
   "rest": "http://flink-host:8081",
-  "jar": "/opt/jobs/fs-project-thin-flink.jar",
-  "entryClass": "com.iisquare.fs.app.flink.FlinkApplication",
+  "webUi": "http://flink-web.example.com:8081",
   "parallelism": 2
 }
 ```
+
+`webUi` 可选，仅用于生成作业与日志页链接；未配置时使用 `rest` 地址。
 
 Spark（命令行提交）：
 
@@ -150,14 +154,37 @@ Spark（命令行提交）：
   "master": "yarn",
   "deployMode": "cluster",
   "home": "/opt/spark",
-  "jar": "/opt/jobs/fs-project-thin-spark.jar",
-  "entryClass": "com.iisquare.fs.app.spark.SparkApplication",
   "conf": { "spark.executor.memory": "2g" }
 }
 ```
 
-`jar` 为运行 `web:flink` / `web:spark` 服务的宿主机可读路径；提交时作业参数使用编排流程的
-Base64 快照或 `diagramUrl`，由 `FlinkApplication` / `SparkApplication` 的 `main` 载入执行。
+作业 Jar 和入口类属于计算服务部署配置：
+
+- `web:spark` 使用 `spark.jobJar`；
+- `web:flink` 使用 `flink.jobJar`。
+
+安装目录属于集群的命令行提交参数，分别在集群配置中填写 `home`；REST 模式不需要安装目录。
+
+入口类由平台按引擎固定，不再作为集群连接配置的可编辑项。服务会清理集群 `content`
+中的 `jar`/`entryClass` 历史字段。提交时作业参数仍使用
+编排流程的 Base64 快照或 `diagramUrl`，由 `FlinkApplication` / `SparkApplication` 的
+`main` 载入执行。
+
+Spark 命令行提交可配置 `deployMode`：
+
+- `client`：Driver 运行在提交作业的 `web:spark` 主机，服务主机必须能被 Worker 访问；
+- `cluster`：Driver 运行在 Spark Worker，生产环境通常优先使用；
+- Standalone REST 提交固定使用 cluster 模式。
+
+编排流程的 `resourceAmount` 是提交级资源上限，`0` 表示由引擎默认策略决定：
+
+- Spark：映射为 `spark.cores.max`，限制作业可申请的总 core 数；
+- Flink：映射为提交并行度，同时限制流程节点的并行度不超过该值。
+
+该配置随编排保存，并写入作业快照，不依赖集群连接配置中的默认并行度。历史数据新增
+`resource_amount` 字段可执行 `docs/fs_bi_diagram_resource_amount_upgrade.sql`。
+集群表已移除冗余的运行模式字段，已有数据库可执行
+`docs/fs_bi_cluster_cleanup.sql`。
 
 ## 接口
 
@@ -168,6 +195,12 @@ Base64 快照或 `diagramUrl`，由 `FlinkApplication` / `SparkApplication` 的 
 - `GET /bi/dag/diagram?id=&execution=true`：导出已展开数据源的执行配置，仅限开发/测试环境本机调用
 - `POST /bi/dag/run`：提交作业（`{id, clusterId, data}`），需要 `bi:diagram:run`
 - `POST /bi/dag/debug`：指定节点调试（`{id, nodeId, previewLimit}`），返回各节点输出，需要 `bi:diagram:run`
+
+Flink 节点调试会执行到目标节点，并通过 Flink Collect Sink 返回真实数据。流处理节点
+默认最多等待 10 秒；达到 `previewLimit` 后立即取消调试作业，后续 1 秒无新数据时
+提前返回当前结果。未收到数据时会返回消费位置、主题分区和消息生产情况的检查提示。
+调试目标为写入节点时会执行已构建的写入图；控制台输出节点会在 Flink 服务控制台
+打印记录，其他下游节点不会因为调试上游节点而执行。
 - `POST /bi/dag/tables`：读取数据源可选资源（`{datasourceId}`），支持关系库表/视图、MongoDB 集合、Elasticsearch 索引和 Kafka 主题
 - `POST /bi/dag/columns`：读取指定表的字段结构（`{datasourceId, table}`）
 
@@ -186,9 +219,23 @@ Base64 快照或 `diagramUrl`，由 `FlinkApplication` / `SparkApplication` 的 
   `LIMIT $limit` 时保留语句自身的参数约束。
 - 正常作业提交不注入上述限制。
 
+### 数据写入节点
+
+`ConsoleSink`、`JDBCSink`、`MongoSink`、`Neo4jSink`、`OntologySink`、`ElasticsearchSink`
+和 `KafkaSink` 均完整注册在 Spark/Flink 的批处理与流处理模式，设计器不再按引擎或模式
+置灰数据写入节点。
+
+- Spark 流处理通过 Structured Streaming `foreachBatch` 复用批写实现，并为
+  JDBC、MongoDB、Neo4j、本体和 Elasticsearch 写入分别生成独立检查点目录。
+- Flink 流批共用 DataStream 写入节点，连接器内按节点批大小缓冲后提交；JDBC 支持
+  append/overwrite/upsert，MongoDB 支持 insert/replace/update，Neo4j 与本体写入
+  继续使用 `$rows` 执行 Cypher。
+- 外部存储写入采用至少一次语义；需要任务恢复后避免重复数据时，应使用数据库 upsert、
+  MongoDB 主键替换、Neo4j MERGE 或 Kafka Exactly-Once 等幂等写入配置。
+
 ### Elasticsearch 与 Neo4j 节点
 
-Spark 批处理提供以下通用数据源节点：
+Spark 批处理与 Structured Streaming 提供以下通用数据源节点：
 
 - `ElasticsearchSource`：按索引读取 Query DSL 结果，可限制返回字段和读取条数。
 - `ElasticsearchSink`：按配置写入索引，支持 `index/create/update/upsert`、主键字段和批大小。
@@ -211,9 +258,18 @@ Neo4j 数据源配置使用 Bolt/Neo4j URI、用户名、密码、数据库和�
 - 批量读取通过 `startingOffsets` / `endingOffsets` 形成有界区间，支持 `earliest`、`latest`
   和分区 offset JSON，例如 `{"orders":{"0":100,"1":200}}`；Flink 额外支持 `committed` 和
   `timestamp:毫秒`。
+- Flink Kafka Source 在节点上独立配置 `commitMode`：`CHECKPOINT`、`AUTO` 或 `NONE`；
+  `AUTO` 模式使用节点级 `autoCommitInterval`，不继承其他 Source 或流程默认值。
+- 同一任务中的多个 Kafka Source 可以分别使用不同消费组和提交策略。
+- 未填写消费组时，Flink 按“流程、目标集群、节点”生成稳定且隔离的默认消费组，避免多个节点抢分区；
+  生产环境仍建议显式填写业务消费组。
+- 自动提交只保存 Kafka 消费位移，不保存 Flink 窗口、聚合等内部状态。若希望从消费组已提交位置开始，
+  `startingOffsets` 应使用 `committed`；尚无有效提交记录时任务可能启动失败。
 - 写入节点默认读取 `message` 字段，也可指定其他消息字段；Spark 与 Flink 均支持动态主题：
   从消息 JSON 指定字段取值。动态分区和 Flink 投递语义仅适用于 Flink。
-- Spark 流写入使用独立 checkpoint，未配置时按节点名称自动生成，避免多个 Kafka 写入节点共用检查点。
+- Spark 流写入使用独立 checkpoint，未配置时按流程、集群和节点自动生成，避免多个 Kafka 写入节点共用检查点。
+- Flink Kafka 写入选择 `EXACTLY_ONCE` 时，会校验任务检查点已启用且检查点语义为 `EXACTLY_ONCE`，
+  否则在提交前直接拒绝，避免事务永远无法提交。
 
 RabbitMQ 当前没有随 Flink 2.x / Spark 3.5 一并提供的稳定通用连接器，本期暂不内置；
 后续可按独立连接器或自定义 Source/Sink 扩展，不影响 Kafka 节点。
@@ -249,6 +305,7 @@ CDC Source 本身没有确定的结束位置，因此只在 Flink 流处理模�
 - 写入：按实体主键生成 `MERGE`，并从上游 Dataset 中筛选本体已声明字段后写入 Neo4j。
 - 本体中的必填字段会作为写入前置校验；未声明字段不会写入图节点。
 - 本体选择只用于生成 Cypher 与校验，图数据仍由节点选择的 Neo4j 数据源承载。
+- 知识图谱写入与通用 Neo4j 写入相同，可在 Spark/Flink 的批处理与流处理中使用。
 
 通用 `Neo4jSource/Neo4jSink` 适合复杂 Cypher；本体节点适合遵循知识图谱模型的标准化读写，
 两者可以混合使用。
@@ -328,6 +385,35 @@ fs:
 `/diagram/jar/download` 后，BI 服务会实时向文件服务换取带时效的下载地址并重定向。
 因此 `fs.site.urls.file` 映射的文件服务地址也必须能被计算节点访问。
 
+### Excel 文件读取
+
+`ExcelSource` 既支持直接填写本地、HDFS、S3 等 Spark 可识别的路径，也支持通过
+设计器上传 Excel 到文件服务。上传后的文件保存在 `fs-bi` 桶，流程配置只记录
+`fileId`、文件名和大小，不把临时授权地址写入流程。
+
+设计器通过以下接口管理可选 Excel：
+
+- `POST /bi/diagram/excel/upload`：multipart 字段 `file`，支持 `.xls`、`.xlsx`
+- `POST /bi/diagram/excel/list`：按 `keyword` 检索文件名，分页返回历史上传的 Excel
+- `POST /bi/diagram/excel/delete`：删除指定 BI Excel 的文件对象和文件服务记录
+
+正式运行、调度、恢复和调试时，BI 服务会按 `fileId` 向文件服务换取带签名的
+远程下载地址，并只覆盖本次执行的 `path`。临时地址默认有效 6 小时，
+计算节点必须能够访问 `fs.site.urls.file`。
+
+删除前会校验文件所属存储桶和 `trace-identity`，避免误删其他业务文件。
+已引用该 Excel 的节点不会自动改回远程路径，后续运行时会明确提示文件不可用。
+
+```yaml
+fs:
+  bi:
+    excel:
+      bucket: fs-bi
+      trace-identity: fs-bi-excel
+      max-size: 104857600
+      runtime-expire: 21600000
+```
+
 ### Spider 官方站点清洗
 
 `ext:spark` 提供两个批处理节点。官方站点清洗不再作为内置数据加工组件，
@@ -360,19 +446,58 @@ SHA-256、上传时间、大小和作业节点数量，支持按内容区分重�
 
 作业监控：
 
-- `POST /bi/job/{info,list,delete,config,run,cancel,restart}`
+- `POST /bi/job/{info,list,delete,config,run,cancel,stop,restart,restore,sync,log}`
+- `POST /bi/job/control/list` 返回服务端分页的管控任务列表，支持 `name`、`engine`、`clusterId` 筛选；
+- `stop` 将任务移出流任务管控列表；活动实例会先尝试取消，已失败/丢失实例直接停止后续自动恢复；
+- `restart` 默认按源运行的历史快照恢复；显式传 `latestDiagram=true` 才使用当前编排；
+- `restore` 始终使用源运行快照、运行参数和最近检查点，并创建关联的新 Attempt；
+- `list` 同时返回全局管控任务健康摘要 `deployments`，与分页运行历史分离；手动取消或移出管控的部署不会出现在该摘要中。
 
 计算引擎（`web:flink` / `web:spark`）：
 
-- `POST /bi/dag`：执行或提交作业，支持 `cluster.mode=remote` 与 `debug`
+- `POST /bi/dag`：执行或提交作业；传入集群时按远程提交，未传入集群时本地执行，并支持 `debug`
 - `POST /bi/cluster/test`：集群连通性测试
-- `POST /bi/job/status`、`POST /bi/job/cancel`
+- `POST /bi/job/status`、`POST /bi/job/cancel`、`POST /bi/job/log`
+
+Flink 作业运行日志按需从 REST 读取，不回写 `fs_bi_job`。日志范围支持
+`jobmanager`、`taskmanager`、`all` 和 `stdout`。服务会从作业详情定位其使用的
+TaskManager，汇总最后 100 KB 内容并返回 Flink Web UI 作业页和日志页链接；
+`stdout` 用于查看 JobManager/TaskManager 的控制台输出，包括 Console Sink 数据。
 
 ## 监控与预警
 
-- `JobMonitorService` 周期性轮询运行中作业的远程状态并回写 `fs_bi_job`；
+- `JobMonitorService` 以 `desired_state=RUNNING` 的 Deployment 为管控列表，仅轮询这些部署当前关联的运行实例；
+- 失败、丢失或异常退出的运行仍保留在管控列表，并由部署循环尝试重新拉起；
+- 管控流任务不依赖旧 `auto_recover` 开关；`max_retry=0` 表示失败后不自动重试，直接保留异常等待人工介入；
+- 手动取消/移出管控后不再查询远程状态，也不会被自动恢复；不在管控列表中的流任务不做监控处理；
+- 远程实例明确返回 404 时记录为 `LOST`，不再把“实例不存在”和“集群不可达”都当作普通同步失败；
 - 作业失败时通过 `AlarmService` 记录预警，并可选推送到 `fs.bi.monitor.webhook`；
-- 流程启用 `auto_recover` 且未超过 `max_retry` 时，自动重新提交流程（触发方式记为 `recover`）。
+- 流程启用 `auto_recover` 且未超过 `max_retry` 时，自动从失败运行的快照和最近检查点恢复（触发方式记为 `recover`）；
+- 运行快照在提交前落库，远程作业名称包含本地 Attempt 标识；`request_id` 为提交幂等标识。
+
+### 持久化检查点
+
+流式编排可配置 `checkpoint_path` 和 `checkpoint_interval`。检查点目录必须位于 HDFS、S3、NFS
+等持久化共享存储，不能使用 JobManager/Spark Driver 本地临时目录。
+
+- Flink 通用流任务的检查点语义默认 `EXACTLY_ONCE`，高级参数可切换为 `AT_LEAST_ONCE`；
+  降级会降低快照一致性，且不代表下游链路端到端 Exactly-Once；
+- `checkpoint_enabled` 与 `checkpoint_path` 完全独立：关闭检查点时即使配置目录也不会创建或恢复检查点；
+- Flink 检查点还支持 `checkpoint_mode`、`checkpoint_timeout`、`checkpoint_min_pause`、
+  `checkpoint_max_concurrent`、`checkpoint_tolerable_failures`、
+  `checkpoint_retention`、`checkpoint_unaligned`、`checkpoint_max_retained` 和
+  `checkpoint_interval_during_backlog`；
+- 默认超时 10 分钟、最小间隔 0、最大并发 1、容忍失败 0、最大保留 1；
+  最小间隔大于 0 时最大并发会归一化为 1；
+- Flink 重启提交支持 `--fromSavepoint`/REST `savepointPath`，监控会尽量回填最近完成检查点路径；
+- Spark Structured Streaming 的 Kafka Sink 优先使用节点 `checkpoint`，否则使用编排级目录下的节点独立子目录；
+- Kafka 节点的消费组提交策略只作用于当前 Flink Kafka Source；CDC Source 在检查点完成时
+  推进可提交进度，PostgreSQL replication slot 等源端确认行为由具体连接器实现；
+- 未配置持久化检查点时仍可按历史快照冷启动，但无法承诺从故障前状态继续。
+
+已有数据库升级请执行 `docs/fs_bi_deployment_v1.sql`。该脚本会创建部署表、回填历史流式运行；
+`request_id` 对旧记录保持为空，新提交使用唯一随机值，兼容滚动升级。
+Flink 检查点高级字段使用独立增量脚本 `docs/fs_bi_checkpoint_options_v1.sql`。
 
 ## 定时调度
 
@@ -388,6 +513,7 @@ fs:
       enabled: true
       interval: 60000        # 监控轮询间隔（毫秒）
       initialDelay: 30000
+      staleTimeout: 180000   # 超过该时间未成功同步，活动部署标记为待同步
       webhook: ""            # 预警推送地址，留空仅记录日志
     schedule:
       enabled: true

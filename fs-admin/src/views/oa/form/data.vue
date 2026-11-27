@@ -242,7 +242,7 @@ const handleDelete = () => {
       <form-search-item label="修改结束" prop="updatedTimeEnd">
         <form-date-picker v-model="filters.updatedTimeEnd" placeholder="结束时间" />
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

@@ -125,7 +125,7 @@ const handleModel = (scope: any, env: any) => {
           <el-option v-for="(value, key) in config.status" :key="key" :value="key" :label="value" />
         </el-select>
       </form-search-item>
-      <form-search-item>
+      <form-search-item actions>
         <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
         <el-button @click="filterRef?.resetFields()">重置</el-button>
       </form-search-item>

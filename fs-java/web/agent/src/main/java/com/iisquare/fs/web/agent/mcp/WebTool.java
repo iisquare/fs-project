@@ -23,8 +23,8 @@ import java.util.Map;
  * 两个方法都转调模型网关的网页工具接口（{@code /v1/tools/search}、{@code /v1/tools/fetch}），
  * 鉴权、模型授权与按次计费沿用 {@link com.iisquare.fs.web.agent.service.BotService} 的同一口径：
  * - 密钥：服务级密钥 {@code fs.agent.token}（Authorization: Bearer）；
- * - 会话：调用端必须带登录会话（{@code x-auth-token} 或 Authorization: Bearer），
- *   网关据此把用量记到该用户名下；没有会话或会话无效时工具直接报错；
+ * - 调用方：Agent API Key（{@code x-api-key}）或登录会话（Cookie / Authorization / x-auth-token）；
+ *   带 API Key 和有效用户会话时，以会话用户为生效用户并透传该会话给网关；traceId 透传给模型网关；
  * - 模型：网关里类型分别为「网页搜索」「网页抓取」的模型别名，取
  *   {@code fs.agent.web.searchModel} / {@code fs.agent.web.fetchModel}，也可由调用方在参数里指定。
  *
@@ -86,30 +86,31 @@ public class WebTool {
             @ToolParam(name = "model", description = "网页搜索模型别名，留空用服务配置值（默认 deepseek-search）",
                     required = false)
             String model) {
-        String session = toolSessionSupport.requireSession();
-        String text = text(query);
-        checkQuery(text, "query");
-        int limit = null == count ? DEFAULT_COUNT : count;
-        if (limit < 1 || limit > MAX_COUNT) {
-            throw new IllegalStateException("count 必须在 1-" + MAX_COUNT + " 之间：" + limit);
-        }
-        String current = model(model, searchModel, "网页搜索");
-        ObjectNode body = DPUtil.objectNode();
-        body.put("model", current);
-        body.put("query", text);
-        body.put("count", limit);
-        body.put("need_content", Boolean.TRUE.equals(need_content));
-        String question = text(ori_question);
-        if (!question.isEmpty()) {
-            checkQuery(question, "ori_question");
-            body.put("ori_question", question);
-        }
-        String location = text(localization);
-        if (!location.isEmpty()) body.put("localization", location);
-        JsonNode payload = invoke(aiService.webSearch(body, session), "网页搜索");
-        logger.info("Web search: model={} queryLength={} count={} need_content={}",
-                current, text.length(), limit, Boolean.TRUE.equals(need_content));
-        return searchResult(payload);
+        return toolSessionSupport.execute(invocation -> {
+            String text = text(query);
+            checkQuery(text, "query");
+            int limit = null == count ? DEFAULT_COUNT : count;
+            if (limit < 1 || limit > MAX_COUNT) {
+                throw new IllegalStateException("count 必须在 1-" + MAX_COUNT + " 之间：" + limit);
+            }
+            String current = model(model, searchModel, "网页搜索");
+            ObjectNode body = DPUtil.objectNode();
+            body.put("model", current);
+            body.put("query", text);
+            body.put("count", limit);
+            body.put("need_content", Boolean.TRUE.equals(need_content));
+            String question = text(ori_question);
+            if (!question.isEmpty()) {
+                checkQuery(question, "ori_question");
+                body.put("ori_question", question);
+            }
+            String location = text(localization);
+            if (!location.isEmpty()) body.put("localization", location);
+            JsonNode payload = invoke(aiService.webSearch(body, invocation.session()), "网页搜索");
+            logger.info("Web search: model={} queryLength={} count={} need_content={}",
+                    current, text.length(), limit, Boolean.TRUE.equals(need_content));
+            return searchResult(payload);
+        });
     }
 
     @Tool(name = "webFetch",
@@ -124,25 +125,26 @@ public class WebTool {
             @ToolParam(name = "model", description = "网页抓取模型别名，留空用服务配置值（默认 deepseek-fetch）",
                     required = false)
             String model) {
-        String session = toolSessionSupport.requireSession();
-        String target = normalizeUrl(url);
-        String current = model(model, fetchModel, "网页抓取");
-        ObjectNode body = DPUtil.objectNode();
-        body.put("model", current);
-        body.put("url", target);
-        JsonNode payload = invoke(aiService.webFetch(body, session), "网页抓取");
-        String title = payload.at("/title").asText("");
-        String content = payload.at("/content").asText("");
-        if (DPUtil.empty(content)) throw new IllegalStateException("网页抓取未返回正文：" + target);
-        int total = content.length();
-        boolean truncated = maxContent > 0 && total > maxContent;
-        StringBuilder result = new StringBuilder();
-        if (!DPUtil.empty(title)) result.append("# ").append(title).append("\n\n");
-        result.append("来源：").append(target).append("\n\n");
-        result.append(truncated ? clip(content, maxContent, "网页正文") : content);
-        logger.info("Web fetch: model={} host={} length={} truncated={}",
-                current, URI.create(target).getHost(), total, truncated);
-        return result.toString();
+        return toolSessionSupport.execute(invocation -> {
+            String target = normalizeUrl(url);
+            String current = model(model, fetchModel, "网页抓取");
+            ObjectNode body = DPUtil.objectNode();
+            body.put("model", current);
+            body.put("url", target);
+            JsonNode payload = invoke(aiService.webFetch(body, invocation.session()), "网页抓取");
+            String title = payload.at("/title").asText("");
+            String content = payload.at("/content").asText("");
+            if (DPUtil.empty(content)) throw new IllegalStateException("网页抓取未返回正文：" + target);
+            int total = content.length();
+            boolean truncated = maxContent > 0 && total > maxContent;
+            StringBuilder result = new StringBuilder();
+            if (!DPUtil.empty(title)) result.append("# ").append(title).append("\n\n");
+            result.append("来源：").append(target).append("\n\n");
+            result.append(truncated ? clip(content, maxContent, "网页正文") : content);
+            logger.info("Web fetch: model={} host={} length={} truncated={}",
+                    current, URI.create(target).getHost(), total, truncated);
+            return result.toString();
+        });
     }
 
     /** 搜索响应 → 给模型的 JSON：去掉图标等无关字段，限制单条 content 的长度 */

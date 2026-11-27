@@ -94,7 +94,9 @@ public class RestUtil {
             HttpResponse<String> response = CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             return new Response(response.statusCode(), response.body());
         } catch (Exception e) {
-            return new Response(-1, e.getClass().getSimpleName() + "：" + e.getMessage());
+            String message = e.getMessage();
+            if (null == message || message.isBlank()) message = e.getClass().getSimpleName();
+            return new Response(-1, message);
         }
     }
 

@@ -15,9 +15,11 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { ChatToolCall } from '@renderer/stores/chat'
 import { fileRefsOf, type ChatFileRef } from '@renderer/core/FileRefs'
+import type { FileContextMenuHandle } from '@renderer/core/FileContext'
 import { formatDuration } from '@renderer/utils/TimeUtil'
 import FileActionUtil from '@renderer/utils/FileActionUtil'
 import { useAgentStore } from '@renderer/stores/agents'
+import FileContextMenu from './FileContextMenu.vue'
 
 const props = defineProps<{
   calls: ChatToolCall[]
@@ -28,6 +30,7 @@ const agentStore = useAgentStore()
 
 /** 展开的节点：默认都收起，点行头才铺开参数与返回 */
 const opened = ref<string[]>([])
+const fileContextMenuRef = ref<FileContextMenuHandle | null>(null)
 
 /** 每次调用涉及的文件：随流式内容一起重算（参数与返回写到一半时还给不出卡片） */
 const refs = computed<ChatFileRef[][]>(() => props.calls.map((call) => fileRefsOf(call)))
@@ -47,6 +50,17 @@ function revealRef(ref: ChatFileRef): void {
 /** 拖出窗口：把这张卡片上的本机路径交给系统（服务端地址那张是链接，浏览器自己会拖） */
 function dragRef(ref: ChatFileRef, event: DragEvent): void {
   FileActionUtil.dragOut(event, String(props.projectId ?? ''), ref.path)
+}
+
+/** 文件卡片与正文链接共用文件菜单；外部交付地址则提供浏览器打开与复制链接 */
+function showRefContext(event: MouseEvent, ref: ChatFileRef): void {
+  fileContextMenuRef.value?.open(
+    event,
+    ref.url
+      ? { kind: 'remote', name: ref.name, url: ref.url }
+      : { kind: 'local', name: ref.name, path: ref.path, dir: ref.dir },
+    String(props.projectId ?? '')
+  )
 }
 
 /** 参数摘要：把 JSON 拆成 key: value，长值截断，一眼看清这次调用要动什么 */
@@ -317,6 +331,7 @@ async function openAgentDetail(call: ChatToolCall): Promise<void> {
             class="tool-file"
             :draggable="!file.url"
             @dragstart="dragRef(file, $event)"
+            @contextmenu="showRefContext($event, file)"
           >
             <!-- 服务端交付的文件：给的是下载地址，按外部地址打开（带时效签名，浏览器直接能取） -->
             <a
@@ -385,6 +400,7 @@ async function openAgentDetail(call: ChatToolCall): Promise<void> {
       </div>
     </div>
   </div>
+  <FileContextMenu ref="fileContextMenuRef" />
 </template>
 
 <style lang="scss" scoped>

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.base.core.util.DPUtil;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.connector.kafka.source.reader.deserializer.KafkaRecordDeserializationSchema;
 import org.apache.flink.util.Collector;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -28,6 +29,7 @@ public class KafkaDeserialization implements KafkaRecordDeserializationSchema<Js
 
     @Override
     public TypeInformation<JsonNode> getProducedType() {
-        return TypeInformation.of(JsonNode.class);
+        // JsonNode 是抽象基类，明确声明 GenericType，避免 TypeExtractor 按 POJO 探测后告警。
+        return Types.GENERIC(JsonNode.class);
     }
 }

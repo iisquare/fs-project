@@ -13,6 +13,7 @@ import PropertySection from '@/components/Layout/PropertySection.vue'
 import TipText from '@/components/Layout/TipText.vue'
 import FieldMapEditor from './FieldMapEditor.vue'
 import TableBrowser from './TableBrowser.vue'
+import ExcelFilePicker from './ExcelFilePicker.vue'
 
 const model: any = defineModel()
 const tips: any = defineModel('tips', { type: null })
@@ -28,12 +29,25 @@ const fields = computed(() => {
   return (props.config?.fields ?? {})[type] ?? []
 })
 
+/** Excel 文件读取使用独立文件存储区域，手动路径单独展示，避免控件挤在同一表单项内 */
+const formFields = computed(() => fields.value.filter((field: any) => {
+  if (model.value?.data?.type === 'ExcelSource' && field.key === 'path') return false
+  const engine = props.context?.engine
+  if (field.engines?.length && !field.engines.includes(engine)) return false
+  const executionModel = props.context?.model
+  if (field.models?.length && !field.models.includes(executionModel)) return false
+  if (typeof field.showIf === 'function'
+      && !field.showIf(model.value?.data?.options ?? {})) return false
+  return true
+}))
+
 const nodeGuide = computed(() => {
   const type = model.value?.data?.type
   return (props.config?.nodeGuides ?? {})[type] ?? null
 })
 
-const fieldHelps = computed(() => fields.value.filter((field: any) => field.help))
+const fieldHelps = computed(() => formFields.value.filter((field: any) => field.help))
+const resourceLimit = computed(() => Math.max(0, Number(props.context?.resourceAmount) || 0))
 
 const mappingSources = ref<any[]>([])
 const mappingTargets = ref<any[]>([])
@@ -551,6 +565,9 @@ const loadMappingSchema = async () => {
         </el-form-item>
         <el-form-item label="并行度">
           <el-input-number v-model="model.data.parallelism" :min="1" :controls="false" />
+          <TipText v-if="resourceLimit">
+            流程申请资源上限为 {{ resourceLimit }}，节点并行度超出时会按该上限执行。
+          </TipText>
         </el-form-item>
         <el-form-item label="参数前缀">
           <el-input v-model="model.data.kvConfigPrefix" placeholder="用于引用上游配置项" />
@@ -558,9 +575,30 @@ const loadMappingSchema = async () => {
       </property-section>
 
       <property-section v-if="fields.length" title="参数配置" :reset-key="model.id">
+          <div v-if="model.data.type === 'ExcelSource'" class="excel-source-settings">
+            <el-form-item label="文件存储">
+              <ExcelFilePicker v-model="options" />
+            </el-form-item>
+            <el-form-item label="远程路径（可选）">
+              <div class="excel-path-field">
+                <el-input
+                  v-model="options.path"
+                  type="textarea"
+                  :autosize="{ minRows: 1, maxRows: 4 }"
+                  placeholder="file:///data/input.xlsx 或 hdfs:///data/input.xlsx"
+                />
+                <TipText v-if="options.fileId">
+                  已选择文件存储中的文件，运行时优先使用该文件；清除上方选择后才会使用此路径。
+                </TipText>
+                <TipText v-else>
+                  支持 file://、HDFS、S3 等 Spark 可识别的 Hadoop FileSystem 地址。
+                </TipText>
+              </div>
+            </el-form-item>
+          </div>
           <el-form-item
             :label="['mapping', 'sql'].includes(field.component) ? undefined : field.label"
-            v-for="field in fields"
+            v-for="field in formFields"
             :key="field.key"
           >
             <el-switch v-if="field.component === 'switch'" v-model="options[field.key]" />
@@ -777,6 +815,25 @@ const loadMappingSchema = async () => {
       gap: 8px;
     }
   }
+}
+
+.excel-source-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 14px;
+
+  :deep(.el-form-item) {
+    margin-bottom: 0;
+  }
+}
+
+.excel-path-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
 }
 
 .sql-table-tip {

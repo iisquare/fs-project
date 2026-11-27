@@ -52,6 +52,15 @@ public class FlinkService implements InitializingBean, Closeable {
         return "batch".equals(model) ? batchEnvironment : streamEnvironment;
     }
 
+    /**
+     * 节点调试会实际执行并取消采样作业，使用独立环境避免 Collect Sink 污染后续正式作业。
+     */
+    public StreamExecutionEnvironment newEnvironment(String model) {
+        RuntimeExecutionMode mode = "batch".equals(model)
+                ? RuntimeExecutionMode.BATCH : RuntimeExecutionMode.STREAMING;
+        return environment(mode);
+    }
+
     public StreamExecutionEnvironment stream() {
         return streamEnvironment;
     }

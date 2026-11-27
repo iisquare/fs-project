@@ -12,10 +12,13 @@ import org.junit.Test;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.net.InetSocketAddress;
 import java.util.Calendar;
 import java.nio.file.Files;
 import java.util.LinkedHashMap;
 import java.util.Map;
+
+import com.sun.net.httpserver.HttpServer;
 
 import static org.junit.Assert.assertEquals;
 
@@ -68,6 +71,38 @@ public class ExcelUtilTests {
         } finally {
             session.stop();
             Files.deleteIfExists(file);
+        }
+    }
+
+    @Test
+    public void readHttpUrlWithQueryParameters() throws Exception {
+        byte[] content = workbook();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/file/test.xlsx", exchange -> {
+            if (!"time=1&expire=2&token=test".equals(exchange.getRequestURI().getRawQuery())) {
+                exchange.sendResponseHeaders(403, -1);
+                exchange.close();
+                return;
+            }
+            exchange.getResponseHeaders().add("Content-Type",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+            exchange.sendResponseHeaders(200, content.length);
+            exchange.getResponseBody().write(content);
+            exchange.close();
+        });
+        server.start();
+        SparkConf conf = new SparkConf().setMaster("local[1]").setAppName("excel-http-test")
+                .set("spark.ui.enabled", "false");
+        SparkSession session = SparkSession.builder().config(conf).getOrCreate();
+        try {
+            String location = String.format("http://127.0.0.1:%d/file/test.xlsx?time=1&expire=2&token=test",
+                    server.getAddress().getPort());
+            Dataset<Row> dataset = ExcelUtil.read(session, location);
+            assertEquals(2L, dataset.count());
+            assertEquals("苹果", dataset.first().getAs("名称"));
+        } finally {
+            session.stop();
+            server.stop(0);
         }
     }
 

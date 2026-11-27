@@ -76,8 +76,17 @@ public class Neo4jSinkNode extends AbstractNeo4jSink<Void> {
     }
 
     @Override
-    public Void process() {
+    public Void process() throws Exception {
         Dataset<Row> dataset = SparkUtil.union(inputs(SparkTypes.DATASET));
+        write(dataset);
+        return null;
+    }
+
+    /**
+     * 写入一个已物化的批次。流式节点在 foreachBatch 中复用同一套写入语义。
+     */
+    protected void write(Dataset<Row> dataset) {
+        if (null == dataset) return;
         Set<String> columns = new LinkedHashSet<>(List.of(dataset.columns()));
         for (String field : requiredFields) {
             if (!columns.contains(field)) {
@@ -103,7 +112,6 @@ public class Neo4jSinkNode extends AbstractNeo4jSink<Void> {
                 if (!batch.isEmpty()) helper.execute(statement, Map.of("rows", batch));
             }
         });
-        return null;
     }
 
     private static Map<String, Object> rowMap(Row row) {

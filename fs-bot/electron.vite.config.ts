@@ -104,14 +104,21 @@ export default defineConfig({
         dts: 'src/auto-imports.d.ts'
       }),
       Components({
-        resolvers: [IconsResolver({ prefix: 'i' }), ElementPlusResolver()],
+        resolvers: [
+          IconsResolver({
+            prefix: 'i',
+            customCollections: ['plus', 'layout', 'menu', 'chat']
+          }),
+          ElementPlusResolver()
+        ],
         dts: 'src/components.d.ts'
       }),
       Icons({
         customCollections: {
           plus: FileSystemIconLoader('src/renderer/src/assets/icons/plus'),
           layout: FileSystemIconLoader('src/renderer/src/assets/icons/layout'),
-          ep: FileSystemIconLoader('src/renderer/src/assets/icons/ep')
+          menu: FileSystemIconLoader('src/renderer/src/assets/icons/menu'),
+          chat: FileSystemIconLoader('src/renderer/src/assets/icons/chat')
         }
       })
     ]

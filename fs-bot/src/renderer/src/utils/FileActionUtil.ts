@@ -34,7 +34,7 @@ const FileActionUtil = {
     if (!result.ok) ElMessage.error(result.message || `打开失败：${target}`)
   },
 
-  /** 在系统文件管理器中定位这个文件 / 目录（可执行文件与已删改的文件都还能这么找） */
+  /** 在系统文件管理器中定位文件；文件已删除但目录还在时，直接打开所在目录 */
   async reveal(projectId: string, path: string): Promise<void> {
     const target = String(path ?? '').trim()
     if (!target) return

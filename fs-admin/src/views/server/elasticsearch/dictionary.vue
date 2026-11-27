@@ -176,7 +176,7 @@ onMounted(() => {
           <form-search-item label="来源" prop="source">
             <el-input v-model="filters.source" placeholder="英文逗号分割" clearable />
           </form-search-item>
-          <form-search-item>
+          <form-search-item actions>
             <el-button type="primary" @click="handleRefresh(true, false)" :loading="loading">查询</el-button>
             <el-button @click="filterRef?.resetFields()">重置</el-button>
             <el-button @click="handleDownload">下载</el-button>
@@ -189,7 +189,7 @@ onMounted(() => {
               <el-option v-for="(value, key) in config.sort" :key="key" :label="value" :value="key" />
             </el-select>
           </form-search-item>
-          <form-search-item>
+          <form-search-item actions>
             <el-space>
               <el-button type="danger" @click="handleUnique" :loading="loading" v-permit="'lucene:dictionary:delete'">去重</el-button>
               <el-upload

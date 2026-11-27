@@ -408,7 +408,7 @@ onBeforeUnmount(() => {
             <el-option value="month" label="按月" />
           </el-select>
         </form-search-item>
-        <form-search-item>
+        <form-search-item actions>
           <el-button type="primary" @click="handleSearch" :loading="loading">查询</el-button>
           <el-button @click="handleReset">重置</el-button>
           <button-advanced v-model="filters.advanced" />

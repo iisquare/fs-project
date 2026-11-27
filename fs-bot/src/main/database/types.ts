@@ -116,6 +116,12 @@ export interface WorkspaceProjectRequest {
   projectId: string
 }
 
+/** 判断一组路径当前是本机文件还是目录：展示交付清单时不需要读内容，也不触发访问策略 */
+export interface WorkspaceClassifyRequest {
+  projectId: string
+  paths: string[]
+}
+
 /** 工作区文本检索：关键词 */
 export interface WorkspaceSearchRequest {
   projectId: string
