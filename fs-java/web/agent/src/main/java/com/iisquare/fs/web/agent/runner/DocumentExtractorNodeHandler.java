@@ -71,13 +71,14 @@ public class DocumentExtractorNodeHandler implements AgenticNodeHandler {
     protected ObjectNode document(AgenticNodeContext ctx, ObjectNode data) throws Exception {
         List<String> texts = new ArrayList<>();
         for (Object file : ctx.list(ctx.value(data.at("/input").asText("")))) {
+            ctx.runtime().checkCancelled();
             Map<?, ?> item = file instanceof Map ? (Map<?, ?>) file : DPUtil.buildMap("id", file);
             String id = DPUtil.parseString(item.get("id"));
             if (DPUtil.empty(id)) continue;
             String name = DPUtil.parseString(item.get("name"));
             String url = FileFetcher.url(fileRpc, id, name);
             if (DPUtil.empty(name)) name = FileFetcher.filename(url);
-            byte[] bytes = FileFetcher.bytes(url, name);
+            byte[] bytes = FileFetcher.bytes(url, name, ctx.runtime().cancellation());
             if (0 == bytes.length) throw new IllegalStateException("文件内容为空：" + name);
             try {
                 texts.add(DocumentParser.parse(name, new ByteArrayInputStream(bytes)).getMarkdown());

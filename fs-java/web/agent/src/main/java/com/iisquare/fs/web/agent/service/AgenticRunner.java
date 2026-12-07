@@ -9,6 +9,7 @@ import com.iisquare.fs.web.agent.core.AgenticNodeException;
 import com.iisquare.fs.web.agent.core.AgenticNodeHandler;
 import com.iisquare.fs.web.agent.core.AgenticRuntime;
 import com.iisquare.fs.web.agent.core.AgenticScheduler;
+import com.iisquare.fs.web.agent.core.AgenticCancellation;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -70,6 +71,7 @@ public class AgenticRunner implements AgenticScheduler {
      * @param system 系统变量（应用标识、会话标识、调用人、当前时间等），供 sys.xxx 变量取值
      */
     public ObjectNode execute(JsonNode content, ObjectNode inputs, ArrayNode history, Map<String, Object> system) {
+        runtime.checkCancelled();
         long begin = System.currentTimeMillis();
         // 嵌套运行（编排工具把另一个编排当工具调用）跑在同一线程上，这里先把外层状态挂起、
         // 换成本次运行自己的步骤日志，结束后原样恢复：否则子流程会清掉外层的画布结构、
@@ -81,6 +83,7 @@ public class AgenticRunner implements AgenticScheduler {
         Map<String, Object> outerSystem = new LinkedHashMap<>(runtime.system());
         ArrayNode outerSteps = runtime.steps();
         String outerCurrent = runtime.currentNode();
+        ObjectNode outerCurrentData = runtime.currentNodeData();
         String outerAnswerSource = runtime.answerSource();
         ObjectNode outerRequest = runtime.lastRequest();
         runtime.steps(DPUtil.arrayNode());
@@ -101,6 +104,7 @@ public class AgenticRunner implements AgenticScheduler {
                 runtime.system().putAll(outerSystem);
                 runtime.steps(outerSteps);
                 runtime.currentNode(outerCurrent);
+                runtime.currentNodeData(outerCurrentData);
                 runtime.answerSource(outerAnswerSource);
                 runtime.lastRequest(outerRequest);
             }
@@ -143,6 +147,7 @@ public class AgenticRunner implements AgenticScheduler {
         String answer = null;
         String error = null;
         while (!queue.isEmpty()) {
+            runtime.checkCancelled();
             String id = queue.poll();
             if (!visited.add(id)) continue;
             ObjectNode node = nodes.get(id);
@@ -240,6 +245,7 @@ public class AgenticRunner implements AgenticScheduler {
         }
         Set<String> visited = new LinkedHashSet<>();
         while (!queue.isEmpty()) {
+            runtime.checkCancelled();
             String id = queue.poll();
             if (DPUtil.empty(id) || !visited.add(id)) continue;
             ObjectNode node = nodes.get(id);
@@ -268,6 +274,15 @@ public class AgenticRunner implements AgenticScheduler {
     /** 注入「编排工具」调用器（AgenticService 在运行前设置） */
     public void agenticInvoker(java.util.function.BiFunction<Integer, String, ObjectNode> invoker) {
         agenticInvokeTool.invoker(invoker);
+    }
+
+    /** 注入本次运行的取消标识；SSE 停止接口会通过它中断阻塞中的模型请求。 */
+    public void cancellation(AgenticCancellation cancellation) {
+        runtime.cancellation(cancellation);
+    }
+
+    public AgenticCancellation cancellation() {
+        return runtime.cancellation();
     }
 
     /** 注入流式输出回调（/runStream 设置）：模型节点的增量实时推给前端 */

@@ -9,10 +9,17 @@ export function errorMessage(error: unknown, fallback = '操作失败'): string 
   return text && '[object Object]' !== text ? text : fallback
 }
 
+/** 是否为客户端到服务端的连接异常（区别于账号、权限等业务错误） */
+export function isNetworkError(error: unknown): boolean {
+  return /network error|failed to fetch|timeout|timed out|econn|enotfound|eai_again|socket hang up|net::|networkrequestfailed|网络连接异常/i.test(
+    errorMessage(error)
+  )
+}
+
 /** 把 axios / 服务端返回的底层报错整理成用户能据此处理的网络提示 */
 export function networkErrorMessage(error: unknown, fallback = '网络请求失败'): string {
   const message = errorMessage(error, fallback)
-  if (/network error|failed to fetch|timeout|timed out|econn/i.test(message)) {
+  if (isNetworkError(error)) {
     return `${fallback}：网络连接异常，请检查网络后重试`
   }
   if (/status code 404/i.test(message)) {

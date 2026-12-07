@@ -79,6 +79,7 @@ public class LoopNodeHandler implements AgenticNodeHandler {
         int max = Math.max(1, data.at("/maxIterations").asInt(100));
         try {
             for (int round = 0; round < max; round++) {
+                ctx.runtime().checkCancelled();
                 if (!condition(ctx, ctx.object(data, "/condition"), id)) break;
                 ctx.runChildren(id, round);
             }

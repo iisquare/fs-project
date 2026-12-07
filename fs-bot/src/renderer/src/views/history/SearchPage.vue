@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, onBeforeUnmount, onMounted, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onActivated,
+  onBeforeUnmount,
+  onDeactivated,
+  onMounted,
+  ref,
+  watch
+} from 'vue'
 import { useConversationStore } from '@renderer/stores/conversation'
 import { useProjectStore } from '@renderer/stores/project'
 import { useChatStore } from '@renderer/stores/chat'
@@ -8,18 +17,27 @@ import ApiUtil from '@renderer/utils/ApiUtil'
 import { highlightParts, roleText, snippet } from '@renderer/utils/TextUtil'
 import { groupByTime, GROUP_LABELS, formatTime } from '@renderer/utils/TimeUtil'
 import { errorMessage } from '@renderer/utils/ErrorUtil'
+import { useHistorySearchStore } from '@renderer/stores/historySearch'
 import {
   confirmRemoveConversation,
   confirmRemoveConversations
 } from '@renderer/utils/ConversationUtil'
-import { useRouter } from 'vue-router'
-import { page } from '@renderer/router/config'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { historySearchSource, page } from '@renderer/router/config'
 import { ElMessage } from 'element-plus'
 
+defineOptions({ name: 'SearchPage' })
+
 const router = useRouter()
+const route = useRoute()
 const conversationStore = useConversationStore()
 const projectStore = useProjectStore()
 const chatStore = useChatStore()
+const historySearch = useHistorySearchStore()
+
+function queryText(value: unknown): string {
+  return 'string' === typeof value ? value : ''
+}
 
 const searchQuery = ref('')
 const pageNum = ref(1)
@@ -73,11 +91,19 @@ const menuOpenId = ref('')
 /** 当前勾选项：选中项跟着当前检索结果走，换关键词时清空 */
 const deleting = ref(false)
 const selectedIds = ref<string[]>([])
+/** 从对话返回时定位到刚才打开的那一行，避免长列表回到顶部后还要重新找 */
+const returnFocusId = computed(() => queryText(route.query.focus))
+const returnTargetId = ref('')
+const resultElements = new Map<string, HTMLElement>()
+const pageRoot = ref<HTMLElement | null>(null)
+let focusTimer = 0
+let returnFocusHandled = false
+let mountedReady = false
 
 const selectedSet = computed(() => new Set(selectedIds.value))
 
-async function loadPage(): Promise<void> {
-  pageLoading.value = true
+async function loadPage(background = false): Promise<void> {
+  if (!background) pageLoading.value = true
   pageError.value = ''
   const results = await Promise.allSettled([
     projectStore.fetchProjects(),
@@ -85,11 +111,29 @@ async function loadPage(): Promise<void> {
   ])
   const failure = results.find((item): item is PromiseRejectedResult => 'rejected' === item.status)
   if (failure) pageError.value = errorMessage(failure.reason, '对话记录加载失败')
-  pageLoading.value = false
+  if (!background) pageLoading.value = false
 }
 
-onMounted(() => {
-  void loadPage()
+onMounted(async () => {
+  await loadPage(conversationStore.conversations.length > 0)
+  if (keyword.value) await runSearch(keyword.value)
+  mountedReady = true
+  if (route.path === page.search) await restoreSearchPosition()
+})
+
+onActivated(() => {
+  if (!mountedReady) return
+  returnFocusHandled = false
+  void restoreSearchPosition()
+})
+
+onDeactivated(() => {
+  selectedIds.value = []
+  editingId.value = ''
+  menuOpenId.value = ''
+  returnTargetId.value = ''
+  returnFocusHandled = false
+  window.clearTimeout(focusTimer)
 })
 
 /**
@@ -100,6 +144,8 @@ watch(keyword, (value) => {
   window.clearTimeout(searchTimer)
   // 换关键词等于换一份结果：分页从头开始
   pageNum.value = 1
+  const element = scrollElement()
+  if (element) element.scrollTop = 0
   selectedIds.value = []
   if (!value) {
     // 关键词清空：回到全部会话的清单（内容检索只认已落库的会话，草稿还没有消息）
@@ -114,7 +160,38 @@ watch(keyword, (value) => {
   searchTimer = window.setTimeout(() => void runSearch(value), SEARCH_DEBOUNCE)
 })
 
-onBeforeUnmount(() => window.clearTimeout(searchTimer))
+function scrollElement(): HTMLElement | null {
+  const content = pageRoot.value?.closest('.main-content')
+  return content?.querySelector<HTMLElement>('.el-scrollbar__wrap') ?? null
+}
+
+function rememberScrollPosition(): void {
+  const element = scrollElement()
+  if (element) historySearch.rememberScroll(element.scrollTop)
+}
+
+async function restoreSearchPosition(): Promise<void> {
+  await nextTick()
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  const focusId = returnFocusId.value
+  const focus = focusId ? resultElements.get(focusId) : null
+  if (focus && focusId) {
+    revealReturnTarget(focusId)
+    focus.scrollIntoView({ block: 'center' })
+  } else {
+    const element = scrollElement()
+    if (element) element.scrollTop = historySearch.scrollTop
+  }
+  await nextTick()
+  rememberScrollPosition()
+}
+
+onBeforeRouteLeave(rememberScrollPosition)
+
+onBeforeUnmount(() => {
+  window.clearTimeout(searchTimer)
+  window.clearTimeout(focusTimer)
+})
 
 async function runSearch(value: string): Promise<void> {
   const token = ++searchToken
@@ -216,10 +293,30 @@ async function handleSelect(id: string): Promise<void> {
   if (editingId.value === id) return
   try {
     await conversationStore.select(id)
-    router.push(page.home)
+    const query: Record<string, string> = { from: historySearchSource, focus: id }
+    await router.push({ path: page.home, query })
   } catch (error) {
     searchError.value = errorMessage(error, '会话内容加载失败')
   }
+}
+
+function bindResultElement(el: unknown, id: string): void {
+  if (!el) {
+    resultElements.delete(id)
+    return
+  }
+  const element = el instanceof HTMLElement ? el : null
+  if (!element) return
+  resultElements.set(id, element)
+  if (id === returnFocusId.value) revealReturnTarget(id)
+}
+
+function revealReturnTarget(id: string): void {
+  if (returnFocusHandled) return
+  returnFocusHandled = true
+  returnTargetId.value = id
+  window.clearTimeout(focusTimer)
+  focusTimer = window.setTimeout(() => (returnTargetId.value = ''), 1600)
 }
 
 function isSelected(id: string): boolean {
@@ -343,7 +440,7 @@ function onMenuVisible(conv: { id: string }, open: boolean): void {
 </script>
 
 <template>
-  <div v-loading="pageLoading" class="search-page ui-page">
+  <div ref="pageRoot" v-loading="pageLoading" class="search-page ui-page">
     <div class="ui-page-header">
       <div class="ui-page-header__copy">
         <h1 class="ui-page-title">对话检索</h1>
@@ -425,10 +522,12 @@ function onMenuVisible(conv: { id: string }, open: boolean): void {
           <div
             v-for="conv in grouped[key]"
             :key="conv.id"
+            :ref="(el: unknown) => bindResultElement(el, conv.id)"
             class="result-item"
             :class="{
               editing: editingId === conv.id,
-              selected: isSelected(conv.id)
+              selected: isSelected(conv.id),
+              'return-target': returnTargetId === conv.id
             }"
             @click="handleSelect(conv.id)"
           >
@@ -671,6 +770,23 @@ function onMenuVisible(conv: { id: string }, open: boolean): void {
 
   &.editing {
     background: var(--ui-surface-hover);
+  }
+}
+
+.result-item.return-target {
+  animation: return-target-highlight 1.6s ease-out;
+}
+
+@keyframes return-target-highlight {
+  0%,
+  35% {
+    background: var(--el-color-primary-light-9);
+    box-shadow: inset 3px 0 0 var(--el-color-primary);
+  }
+
+  100% {
+    background: transparent;
+    box-shadow: inset 3px 0 0 transparent;
   }
 }
 

@@ -13,6 +13,9 @@ export const page = {
   e404: '/404'
 }
 
+/** 对话页路由中的检索来源标记：控制“返回检索”入口，并与普通对话导航区分 */
+export const historySearchSource = 'search'
+
 /** 项目管理页「直接进新建表单」的查询参数值 */
 export const projectCreateAction = 'create'
 

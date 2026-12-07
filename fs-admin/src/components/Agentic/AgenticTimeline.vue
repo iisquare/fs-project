@@ -4,6 +4,7 @@
  * 节点＝时间线的一项（图标按节点类型），节点内部＝该节点调用的工具（小圆点）；
  * 节点的状态与耗时合并成与工具调用一致的「（成功 · 871 毫秒）」文本，不再单独挂状态标签。
  * 运行中取实时的 step / round 事件，完成后取运行结果（或按 logId 拉取的运行日志）里的步骤。
+ * 工具调用行先给参数摘要，点开可看该轮模型的中间输出、完整参数与返回结果。
  *
  * - 收起时只有标题一行；运行中强制展开并实时刷新，完成后保留展开状态，可手动收起；
  * - 步骤数据由父页面负责（历史会话按 logId 懒加载），展开时 emit open 通知父页面加载；
@@ -23,6 +24,7 @@
  */
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import LayoutIcon from '@/components/Layout/LayoutIcon.vue'
+import ChatTextBlock from '@/components/Chat/ChatTextBlock.vue'
 import AgenticUtil from '@/utils/AgenticUtil'
 
 const {
@@ -45,6 +47,7 @@ const emit = defineEmits(['open'])
 /** 展开状态：运行中强制展开；完成后保留展开状态，用户可手动收起 */
 const open = ref(false)
 const expanded = computed(() => streaming || open.value)
+const openedCalls = ref<string[]>([])
 const handleChange = (names: any) => {
   const list: any[] = Array.isArray(names) ? names : [names]
   open.value = list.indexOf('steps') >= 0
@@ -83,19 +86,71 @@ const nodeStateText = (node: any) => {
 
 /** 工具调用文案：调用中 / 成功 / 失败 + 耗时；没有 call 的轮次表示模型正在推理 */
 const callText = (call: any) => {
-  if (call?.thinking) return `${call.label} · 模型推理中`
+  if (call?.thinking) return `${call.label} · 模型推理`
   const state = undefined === call?.status ? '调用中' : (2 === call.status ? '失败' : '成功')
   const duration = call?.duration ? ` · ${call.duration} 毫秒` : ''
   return `${call.label} · 工具方法：${call.method}（${state}${duration}）`
 }
+
+/** 参数摘要：与工具调用行一起展示，点行头后才铺开完整参数与返回 */
+const callSummary = (call: any) => {
+  if (call?.thinking) {
+    const text = String(call?.content || call?.reasoning || '').replace(/\s+/g, ' ').trim()
+    return text.length > 100 ? `${text.slice(0, 100)}…` : text
+  }
+  if (null == call?.args && null == call?.result) return ''
+  let source: any = call?.args
+  if ('string' === typeof source) {
+    const text = source.trim()
+    if (!text) return '（无参数）'
+    try {
+      source = JSON.parse(text)
+    } catch (error) {
+      return text.length > 100 ? `${text.slice(0, 100)}…` : text
+    }
+  }
+  if (!source || 'object' !== typeof source) {
+    const text = String(source ?? '')
+    return text.length > 100 ? `${text.slice(0, 100)}…` : text
+  }
+  const parts = Object.entries(source).slice(0, 4).map(([key, value]: [string, any]) => {
+    const text = 'string' === typeof value ? value : JSON.stringify(value)
+    return `${key}: ${text.length > 48 ? `${text.slice(0, 48)}…` : text}`
+  })
+  const summary = parts.join('  ')
+  return summary.length > 160 ? `${summary.slice(0, 160)}…` : summary || '（无参数）'
+}
+
+const isCallOpen = (call: any) => openedCalls.value.indexOf(String(call?.key ?? '')) >= 0
+const toggleCall = (call: any) => {
+  const key = String(call?.key ?? '')
+  if (!key) return
+  openedCalls.value = isCallOpen(call)
+    ? openedCalls.value.filter((item) => item !== key)
+    : [...openedCalls.value, key]
+}
+const hasCallDetail = (call: any) =>
+  null != call?.args || null != call?.result || null != call?.error || null != call?.content || null != call?.reasoning
 
 /** 完成后：节点输出的调用链 → 每个工具方法一条小圆点记录 */
 const stepCalls = (step: any) => {
   const rows: any[] = []
   AgenticUtil.stepRounds([step]).forEach((entry: any) => {
     const label = AgenticUtil.roundLabel(entry.round?.round ?? entry.roundIndex + 1, entry.round?.maxRounds)
-    entry.calls.forEach((call: any) => {
-      rows.push({ key: `${label}-${call.id ?? call.method}`, label, method: call.method, status: call.status, duration: call.duration })
+    entry.calls.forEach((call: any, index: number) => {
+      rows.push({
+        key: `${label}-${call.id ?? call.method ?? index}`,
+        label,
+        method: call.method,
+        status: call.status,
+        duration: call.duration,
+        args: call.args,
+        result: call.result,
+        error: call.error,
+        // 同一轮只有一个模型输出，只挂在第一条调用下，避免每条工具调用重复展示。
+        content: 0 === index ? entry.round?.content : '',
+        reasoning: 0 === index ? entry.round?.reasoning : '',
+      })
     })
   })
   return rows
@@ -109,10 +164,29 @@ const liveCalls = (step: any) => {
     .forEach((round: any) => {
       const label = AgenticUtil.roundLabel(round?.round, round?.maxRounds)
       const calls: any[] = Array.isArray(round?.calls) ? round.calls : []
-      calls.forEach((call: any) => {
-        rows.push({ key: `${label}-${call.id ?? call.method}`, label, method: call.method, status: call.status, duration: call.duration })
+      calls.forEach((call: any, index: number) => {
+        rows.push({
+          key: `${label}-${call.id ?? call.method ?? index}`,
+          label,
+          method: call.method,
+          status: call.status,
+          duration: call.duration,
+          args: call.args,
+          result: call.result,
+          error: call.error,
+          content: 0 === index ? round?.content : '',
+          reasoning: 0 === index ? round?.reasoning : '',
+        })
       })
-      if (!calls.length && 'running' === round?.state) rows.push({ key: `${label}-thinking`, label, thinking: true })
+      if (!calls.length && 'running' === round?.state) {
+        rows.push({
+          key: `${label}-thinking`,
+          label,
+          thinking: true,
+          content: round?.content,
+          reasoning: round?.reasoning,
+        })
+      }
     })
   return rows
 }
@@ -197,7 +271,28 @@ const processState = computed(() => {
                   class="call-dot"
                   :class="{ 'is-running': entry.thinking || undefined === entry.status, 'is-failed': 2 === entry.status }"></span>
               </template>
-              <span class="call-text">{{ callText(entry) }}</span>
+              <div
+                class="call-head"
+                :class="{ open: isCallOpen(entry) }"
+                role="button"
+                tabindex="0"
+                :aria-expanded="isCallOpen(entry) ? 'true' : 'false'"
+                @click="toggleCall(entry)"
+                @keydown.enter.prevent="toggleCall(entry)"
+                @keydown.space.prevent="toggleCall(entry)">
+                <span class="call-text">{{ callText(entry) }}</span>
+                <span class="call-summary" v-if="callSummary(entry)">{{ callSummary(entry) }}</span>
+                <span class="call-caret" aria-hidden="true">›</span>
+              </div>
+              <div class="call-detail" v-if="hasCallDetail(entry) && isCallOpen(entry)">
+                <ChatTextBlock label="思考过程" :text="entry.reasoning" v-if="entry.reasoning" />
+                <ChatTextBlock label="模型中间输出" :text="entry.content" v-if="entry.content" />
+                <ChatTextBlock label="调用参数" :json="entry.args" v-if="null != entry.args" />
+                <ChatTextBlock
+                  :label="2 === entry.status ? '失败原因' : '返回结果'"
+                  :json="2 === entry.status ? entry.error : entry.result"
+                  v-if="2 === entry.status ? null != entry.error : null != entry.result" />
+              </div>
             </el-timeline-item>
           </template>
         </el-timeline>
@@ -377,6 +472,48 @@ const processState = computed(() => {
     /* 固定行高：小圆点按它计算纵向偏移，避免不同页面继承到不同 line-height */
     line-height: 18px;
     word-break: break-word;
+  }
+  .call-head {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    min-width: 0;
+    border-radius: 4px;
+    cursor: pointer;
+    &:hover,
+    &.open {
+      color: var(--el-color-primary);
+    }
+    &:focus-visible {
+      outline: 2px solid var(--el-color-primary-light-5);
+      outline-offset: 2px;
+    }
+  }
+  .call-summary {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--el-text-color-placeholder);
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 18px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .call-caret {
+    flex: none;
+    color: var(--el-text-color-placeholder);
+    font-size: 15px;
+    line-height: 18px;
+    transition: transform 0.15s ease;
+    .call-head.open & {
+      transform: rotate(90deg);
+    }
+  }
+  .call-detail {
+    margin: 4px 0 2px;
+    padding: 2px 8px 6px;
+    border-left: 2px solid var(--el-color-primary-light-7);
   }
 }
 /* 折叠面板的占位：还没拿到节点时给个提示，避免展开后一片空白 */

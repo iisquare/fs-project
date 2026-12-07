@@ -37,6 +37,8 @@ const props = defineProps<{
   editable?: boolean
   /** 助手回复能否「重新生成」（同一条提问下新起一条回复） */
   regenerable?: boolean
+  /** 当前对话内检索命中的消息：气泡描一圈，配合文字高亮一起定位 */
+  searchTarget?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -332,7 +334,11 @@ async function openPreview(): Promise<void> {
 </script>
 
 <template>
-  <div class="chat-message" :class="isUser ? 'is-user' : 'is-assistant'">
+  <div
+    class="chat-message"
+    :class="[isUser ? 'is-user' : 'is-assistant', { 'is-search-target': searchTarget }]"
+    :data-message-id="message.id"
+  >
     <div class="chat-main">
       <div class="chat-bubble" :style="bubbleStyle">
         <!-- 用户提问：原文 + @ 引用回显 -->
@@ -780,6 +786,13 @@ async function openPreview(): Promise<void> {
 
   &.is-user {
     justify-content: flex-end;
+  }
+
+  &.is-search-target .chat-bubble {
+    border-color: var(--el-color-warning-light-3);
+    box-shadow:
+      0 0 0 2px color-mix(in srgb, var(--el-color-warning) 22%, transparent),
+      0 5px 18px color-mix(in srgb, var(--el-color-warning) 14%, transparent);
   }
 }
 

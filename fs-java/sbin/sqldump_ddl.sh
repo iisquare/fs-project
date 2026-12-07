@@ -27,7 +27,8 @@ if [ -z "$TABLES" ]; then
 fi
 
 # 仅导出表结构
-mysqldump -h $DB_HOST -u $DB_USER -p$DB_PASS $DB_NAME $TABLES --no-data > $OUTPUT_FILE
+mysqldump -h $DB_HOST -u $DB_USER -p$DB_PASS $DB_NAME $TABLES \
+  --no-data --compact --add-drop-table --set-gtid-purged=OFF > "$OUTPUT_FILE"
 
 # 检查导出是否成功
 if [ $? -eq 0 ]; then

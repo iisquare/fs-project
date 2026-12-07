@@ -35,6 +35,10 @@ export default {
   invoke (param: any, tips = {}) {
     return base.post('/agentic/invoke', param, tips)
   },
+  /** 停止本轮流式编排，runId 与 invoke 请求里的值一致 */
+  stop (runId: string, tips = {}) {
+    return base.post('/agentic/stop', { runId }, tips)
+  },
   /**
    * 调试运行的文件上传：走文件服务存储，返回文件标识、原始名称、类型等信息
    */

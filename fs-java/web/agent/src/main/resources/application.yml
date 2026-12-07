@@ -13,6 +13,18 @@ spring:
       # 客户端安装包上传需要更大的容器上限；普通聊天附件仍由 fs.agent.bot.upload.maxSize 限制
       max-file-size: 4096MB
       max-request-size: 4096MB
+  ai:
+    mcp:
+      server:
+        name: fs-mcp-server
+        version: 1.0.0
+        type: SYNC
+        instructions: "MCP Server 示例"
+        capabilities:
+          tool: true
+          resource: true
+          prompt: true
+          completion: true
 fs:
   agent:
     # 所有 Agent 相关文件统一落在一个桶中，由语义明确的顶层场景目录区分用途。
@@ -41,6 +53,12 @@ fs:
       sampleUrl: http://localhost:7827/sse
       connectTimeout: 10000
       readTimeout: 600000       # MCP 工具调用等待上限（10 分钟，多模态分析需要）
+    # 沙箱总开关：关闭时不注册沙箱命令和共享技能工具，相关操作返回业务码 9503，
+    # 流程对话页隐藏个人空间、重启沙箱与共享技能入口；管理菜单和配置页保持可见。
+    # 修改后需重启服务。
+    sandbox:
+      connectTimeout: 5000
+      requestTimeout: 600000
     # 本地客户端（桌面端）上传的文件：统一进入 fs.agent.storage.bucket，按 bot/ 目录区分
     bot:
       upload:

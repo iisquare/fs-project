@@ -221,6 +221,7 @@ INSERT INTO `fs_member_menu` VALUES (199,'评估历史','知识图谱:知识评�
 INSERT INTO `fs_member_menu` VALUES (200,'图谱探索','知识图谱:知识检索:图谱探索',305,162,'','/kg/retrieval/traverse','',0,1,'',1789185502688,1,1789185502688,1);
 INSERT INTO `fs_member_menu` VALUES (202,'抽取工作台','知识图谱:知识抽取:抽取工作台',305,159,'','/kg/extraction/workbench','',1,1,'',1789200000001,1,1789200000001,1);
 INSERT INTO `fs_member_menu` VALUES (401,'模型对话','智能体:模型对话',308,0,'ChatLineRound','/agent/chat','',100,1,'',1740451465910,1,1792732996704,1);
+INSERT INTO `fs_member_menu` VALUES (402,'共享技能','智能体:插件管理:共享技能',308,411,'','/agent/plugin/skillShared','',0,1,'',1796140800000,1,1796140800000,1);
 INSERT INTO `fs_member_menu` VALUES (403,'运行日志','智能体:智能体:运行日志',308,406,'','/agent/agentic/log','',0,1,'',1741574566694,1,1789866269969,1);
 INSERT INTO `fs_member_menu` VALUES (404,'流程对话','智能体:智能体:流程对话',308,406,'','/agent/agentic/dialog','',100,1,'',1741574622733,1,1790042270250,1);
 INSERT INTO `fs_member_menu` VALUES (405,'模型对比','智能体:模型对话:模型对比',308,401,'','/agent/chat/compare','',90,1,'',1741574675468,1,1741574675468,1);

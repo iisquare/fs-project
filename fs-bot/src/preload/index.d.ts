@@ -13,6 +13,7 @@ import type {
   DesktopAutomationStatus,
   DesktopPermissionKey
 } from '../shared/desktop'
+import type { ThemeMode, ThemeStatus } from '../shared/theme'
 
 export type {
   DesktopApprovalPolicy,
@@ -116,6 +117,13 @@ export interface WorkspaceOpenResult {
   path: string
   /** 拒绝的原因是「可执行 / 脚本文件」：界面确认后带 force 再来一次 */
   unsafe?: boolean
+  message?: string
+}
+
+/** 复制到系统剪贴板的回执 */
+export interface WorkspaceCopyResult {
+  ok: boolean
+  source: string
   message?: string
 }
 
@@ -239,6 +247,8 @@ declare global {
       minimize: () => Promise<void>
       maximize: () => Promise<void>
       close: () => Promise<void>
+      /** 通知主进程一轮回复已完成；窗口在后台时提示任务栏 */
+      notifyReplyCompleted: (conversationId: string) => void
       quit: () => Promise<void>
       /** 写完退出检查点后通知主进程放行 app.quit */
       quitReady: () => Promise<void>
@@ -355,6 +365,12 @@ declare global {
         saveLoginHistory: (serial: string) => Promise<string[]>
         removeLoginHistory: (serial: string) => Promise<string[]>
       }
+      theme: {
+        get: () => Promise<ThemeStatus>
+        set: (mode: ThemeMode) => Promise<ThemeStatus>
+        /** 主进程应用主题或操作系统外观变化时触发，回调返回取消注册函数 */
+        onChange: (callback: (status: ThemeStatus) => void) => () => void
+      }
       schedule: {
         sync: (tasks: ScheduleEntry[]) => Promise<void>
         stop: () => Promise<void>
@@ -388,6 +404,13 @@ declare global {
         startDrag: (projectId: string, path: string) => void
         /** 在系统文件管理器中定位这个文件 / 目录 */
         reveal: (projectId: string, path: string) => Promise<WorkspaceOpenResult>
+        /** 把文件 / 文件夹本体复制到系统剪贴板 */
+        copyFile: (projectId: string, path: string) => Promise<WorkspaceCopyResult>
+        /** 把本地或远程图片内容复制到系统剪贴板 */
+        copyImage: (
+          projectId: string,
+          source: { path?: string; url?: string }
+        ) => Promise<WorkspaceCopyResult>
         write: (
           projectId: string,
           path: string,

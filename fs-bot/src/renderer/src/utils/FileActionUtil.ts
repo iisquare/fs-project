@@ -42,6 +42,32 @@ const FileActionUtil = {
     if (!result.ok) ElMessage.error(result.message || `无法定位：${target}`)
   },
 
+  /** 复制文件 / 文件夹本体，粘贴到资源管理器等应用时是文件而不是一段路径文本 */
+  async copyFile(projectId: string, path: string, label = '文件'): Promise<void> {
+    const target = String(path ?? '').trim()
+    if (!target) return
+    const result = await window.ipc.workspace.copyFile(String(projectId ?? ''), target)
+    if (!result.ok) {
+      ElMessage.error(result.message || `复制${label}失败`)
+      return
+    }
+    ElMessage.success(`已复制${label}`)
+  },
+
+  /** 复制图片内容，粘贴到聊天、文档或图片编辑器时得到可直接使用的图片 */
+  async copyImage(
+    projectId: string,
+    source: { path?: string; url?: string },
+    label = '图片'
+  ): Promise<void> {
+    const result = await window.ipc.workspace.copyImage(String(projectId ?? ''), source)
+    if (!result.ok) {
+      ElMessage.error(result.message || `复制${label}失败`)
+      return
+    }
+    ElMessage.success(`已复制${label}`)
+  },
+
   /**
    * 把本机文件 / 文件夹拖出窗口（拖到资源管理器、聊天窗口、编辑器……）。
    *

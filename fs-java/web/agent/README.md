@@ -40,6 +40,28 @@
 
 ### 编排调度（AgenticRunner）
 
+独立沙箱控制面、实例交互程序、运行镜像和本地 Kubernetes 部署已迁移到
+[`fs-golang/fs-sandbox`](../../../fs-golang/fs-sandbox/README.md)。本模块保留
+`sandbox_exec`、共享技能 function tool 调用和网页对话个人空间所需的 Java 调用适配。
+
+`fs.agent.sandbox.enabled` 是沙箱总开关，默认关闭。关闭时不向模型注册
+`sandbox_exec` / 共享技能工具，沙箱相关操作统一返回业务码 `9503`（沙箱功能暂不可用），
+模型若仍发起已配置的沙箱命令或共享技能调用，也会收到同一业务结果而不是工具异常；
+流程对话页同步隐藏个人空间、重启沙箱与共享技能入口。共享技能等管理菜单和管理配置
+仍保持可见；修改配置后需重启 agent 服务。公共默认项集中在 `application.yml`，
+各环境 profile 只覆盖控制令牌、文件服务地址等环境差异。
+
+沙箱命令和共享技能均为 LLM 节点级独立开关。管理端在“共享技能空间”安装技能后，
+安装动作会固定版本，并立即调用 Control 将技能解压到全局共享卷的 `{技能名称}` 目录；
+同名目录会先完整准备到临时目录，再原子替换旧目录。
+用户 runtime 只按角色和安装记录挂载，不探测或自动升级版本，也不在每个 Pod 重复下载和解压。
+流程节点不再维护技能清单。开启共享技能后，会像 Bot 客户端的 `local_skill`
+一样暴露一个独立 function tool，支持 `list / files / read / invoke`，读取说明和执行
+技能入口都不依赖 `sandbox_exec`。技能名称、文件清单和 `SKILL.md` 不自动写入 system prompt，
+只在模型调用技能工具时按需返回。网页对话通过 `@skill:技能名称` 提示模型使用当前用户有权访问的
+共享技能，并可手动重启用户 runtime 使最新角色和版本立即生效。个人空间文件管理仅对
+网页端智能体对话开放，Bot 客户端不提供该入口。
+
 - 代码结构：`AgenticRunner` 只做调度（画布解析、执行顺序、步骤日志、分支走向、错误中断、结果组装），
   节点实现按类型拆到 `com.iisquare.fs.web.agent.runner` 包下（`XxxNodeHandler`，实现 `AgenticNodeHandler`）；
   共用能力放在 `com.iisquare.fs.web.agent.core`：
@@ -483,6 +505,15 @@ POST /knowledgeImage/url
   客户端的可用技能清单（`/skill/available`）只给名称、标签、描述与版本概况
   （`versionCount` + `latestVersion`：逐项 COUNT 与「只取最新一条」的轻量查询，不读文件字段），
   不下发配置内容；版本下拉展开时再按 `/skillVersion/available` 取该技能的整份启用版本清单。
+- 共享技能空间（`/skillShared/*`）：管理端安装时固定技能版本，并在保存安装记录前完成
+  共享卷物化。新版本发布后必须显式重新安装，runtime 不做版本探测。是否出现在流程对话
+  `@` 候选以及是否挂载到 `/skills`，由技能授权角色和当前用户角色共同决定。
+  `/skillShared/versions` 返回指定技能的启用版本，供安装和换版本时选择。
+  技能目录名保留原名称中的中文、空格和 Unicode；
+  只有路径分隔符或控制字符会被替换，重名时才追加技能 ID。安装时直接解压到共享 PVC 的
+  同名目录，同名目录原子覆盖；带时效签名的下载地址不参与 runtime revision。
+  共享 PVC 文件管理位于 `/skillShared/files/*`：浏览和下载使用 `agent:skill:`，
+  上传、新建目录、复制和移动使用 `agent:skill:modify`，删除使用 `agent:skill:delete`。
 - MCP 服务：以 `spring-ai-mcp-server-webmvc` 暴露本地工具（`multimodalAnalyze` 多模态分析、
   `webSearch` 网页搜索、`webFetch` 网页抓取），供模型通过模型上下文协议调用。
   调用远端 MCP 时按客户端填写的端点类型原样发送：路径以 `/sse` 结尾只走 SSE，其它端点（如 `/mcp`）
@@ -535,6 +566,7 @@ POST /knowledgeImage/url
 | POST `/tool/test` | 方法测试：按配置真正发起一次调用（MCP `tools/call` 或 OpenAPI 请求） | `agent:tool:` |
 | POST `/tool/methodSave` | 方法启用 / 停用与排序（描述与参数由解析结果决定） | `agent:tool:add`、`agent:tool:modify` |
 | POST `/skill/*`、`/skillVersion/*` | 技能与技能版本维护 | `agent:skill:*` |
+| POST `/skillShared/list`、`/skillShared/install`、`/skillShared/remove` | 管理共享技能空间 | `agent:skill:*` |
 
 ### 项目分享（projectShare / projectVersion）
 
@@ -589,7 +621,7 @@ POST /knowledgeImage/url
 | `agent:chat:` | ChatController | 模型对话：模型调试、模型对话、模型对比 |
 | `agent:knowledge:` | KnowledgeController、KnowledgeDocumentController、KnowledgeSegmentController、KnowledgeChunkController | 知识库：知识管理、文档管理、分段管理、知识召回 |
 | `agent:tool:` | ToolController | 插件管理：工具管理、MCP 服务 |
-| `agent:skill:` | SkillController、SkillVersionController | 插件管理：技能管理、版本管理 |
+| `agent:skill:` | SkillController、SkillVersionController、SharedSkillController | 插件管理：技能管理、版本管理、共享技能 |
 | `agent:projectShare:` | ProjectShareController、ProjectVersionController | 项目分享：分享的项目、版本记录 |
 | `agent:bot:` | BotController | 本地客户端：模型清单、模型对话 |
 
@@ -604,7 +636,7 @@ POST /knowledgeImage/url
 | `/agent/agentic/statistic` | 流程统计（会话数量与对话轮次时间轴、流程 / API Key / 用户排名） |
 | `/agent/chat/demo`、`/agent/chat/dialog`、`/agent/chat/compare` | 模型调试、模型对话、模型对比 |
 | `/agent/knowledge/list`、`/agent/knowledge/document`、`/agent/knowledge/segment`、`/agent/knowledge/recall` | 知识库管理 |
-| `/agent/plugin/tool`、`/agent/plugin/mcp`、`/agent/plugin/skill`、`/agent/plugin/skillVersion` | 插件管理 |
+| `/agent/plugin/tool`、`/agent/plugin/mcp`、`/agent/plugin/skill`、`/agent/plugin/skillVersion`、`/agent/plugin/skillShared` | 插件管理 |
 | `/agent/bot/projectShare`、`/agent/bot/projectVersion` | 项目分享管理、版本记录（客户端发布上来的分享项目） |
 
 ## 部署配置

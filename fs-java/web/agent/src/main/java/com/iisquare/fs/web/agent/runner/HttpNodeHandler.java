@@ -33,6 +33,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.script.ScriptEngine;
@@ -101,9 +102,16 @@ public class HttpNodeHandler implements AgenticNodeHandler {
         }
         // 直连 HttpURLConnection：能拿到真实状态码与响应头（HttpUtil 失败时只返回 null，无法区分原因）
         HttpURLConnection conn = null;
+        AtomicReference<HttpURLConnection> active = new AtomicReference<>();
+        Runnable release = ctx.runtime().registerCancellation(() -> {
+            HttpURLConnection target = active.get();
+            if (null != target) target.disconnect();
+        });
         try {
             boolean withBody = !("GET".equals(method) || "DELETE".equals(method));
             conn = (HttpURLConnection) new URL(address).openConnection();
+            active.set(conn);
+            ctx.runtime().checkCancelled();
             conn.setRequestMethod(method);
             conn.setConnectTimeout(30000);
             conn.setReadTimeout(Math.max(1, data.at("/timeout").asInt(30)) * 1000);
@@ -124,6 +132,7 @@ public class HttpNodeHandler implements AgenticNodeHandler {
             int status = conn.getResponseCode();
             InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
             String response = null == stream ? "" : new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+            ctx.runtime().checkCancelled();
             ObjectNode result = DPUtil.objectNode();
             result.put("body", response);
             result.put("statusCode", status);
@@ -135,6 +144,8 @@ public class HttpNodeHandler implements AgenticNodeHandler {
             result.putArray("files");
             return result;
         } finally {
+            active.set(null);
+            release.run();
             if (null != conn) conn.disconnect();
         }
     }

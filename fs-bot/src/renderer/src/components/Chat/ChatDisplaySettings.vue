@@ -1,15 +1,19 @@
 <script setup lang="ts">
-withDefaults(
+const props = withDefaults(
   defineProps<{
     zoom: number
     fontSize: number
     lineHeight: number
+    limitMaxWidth: boolean
+    maxWidth: number
     zoomMin?: number
     zoomMax?: number
     fontSizeMin?: number
     fontSizeMax?: number
     lineHeightMin?: number
     lineHeightMax?: number
+    maxWidthMin?: number
+    maxWidthMax?: number
   }>(),
   {
     zoomMin: 75,
@@ -17,15 +21,34 @@ withDefaults(
     fontSizeMin: 13,
     fontSizeMax: 24,
     lineHeightMin: 1.4,
-    lineHeightMax: 2.4
+    lineHeightMax: 2.4,
+    maxWidthMin: 320,
+    maxWidthMax: 2400
   }
 )
 
-defineEmits<{
+const emit = defineEmits<{
   zoomStep: [delta: number]
   fontSizeStep: [delta: number]
   lineHeightStep: [delta: number]
+  limitMaxWidthChange: [value: boolean]
+  maxWidthChange: [value: number]
 }>()
+
+function updateLimitMaxWidth(value: boolean | string | number): void {
+  emit('limitMaxWidthChange', Boolean(value))
+}
+
+function commitMaxWidth(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const parsed = '' === input.value.trim() ? Number.NaN : Number(input.value)
+  const fallback = props.maxWidth
+  const bounded = Number.isFinite(parsed)
+    ? Math.min(props.maxWidthMax, Math.max(props.maxWidthMin, Math.round(parsed)))
+    : fallback
+  input.value = String(bounded)
+  emit('maxWidthChange', bounded)
+}
 </script>
 
 <template>
@@ -107,6 +130,38 @@ defineEmits<{
         </button>
       </span>
     </div>
+
+    <div class="chat-display-setting chat-display-setting--width">
+      <div class="chat-display-setting__width-head">
+        <span class="chat-display-setting__label">
+          限制最大宽度
+          <small>消息与输入框</small>
+        </span>
+        <el-switch
+          :model-value="limitMaxWidth"
+          size="small"
+          aria-label="是否限制对话最大宽度"
+          @change="updateLimitMaxWidth"
+        />
+      </div>
+      <label class="chat-display-setting__width-field" :class="{ 'is-disabled': !limitMaxWidth }">
+        <span>最大宽度</span>
+        <span class="chat-display-setting__width-input">
+          <input
+            type="number"
+            :value="maxWidth"
+            :min="maxWidthMin"
+            :max="maxWidthMax"
+            :disabled="!limitMaxWidth"
+            step="10"
+            inputmode="numeric"
+            aria-label="对话最大宽度"
+            @change="commitMaxWidth"
+          />
+          <span aria-hidden="true">px</span>
+        </span>
+      </label>
+    </div>
   </div>
 </template>
 
@@ -130,6 +185,85 @@ defineEmits<{
 
   &:hover {
     background: var(--el-fill-color-lighter);
+  }
+}
+
+.chat-display-setting--width {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+.chat-display-setting__width-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  :deep(.el-switch) {
+    flex: none;
+  }
+}
+
+.chat-display-setting__width-field {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-left: 2px;
+  color: var(--el-text-color-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: opacity 0.15s;
+
+  &.is-disabled {
+    opacity: 0.48;
+    cursor: default;
+  }
+}
+
+.chat-display-setting__width-input {
+  display: inline-flex;
+  width: 98px;
+  height: 28px;
+  overflow: hidden;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 7px;
+  background: var(--el-bg-color);
+  transition: border-color 0.15s;
+
+  &:focus-within {
+    border-color: var(--el-color-primary);
+  }
+
+  input {
+    min-width: 0;
+    flex: 1;
+    padding: 0 2px 0 8px;
+    border: 0;
+    outline: 0;
+    background: transparent;
+    color: var(--el-text-color-primary);
+    font: inherit;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+
+    &:disabled {
+      color: var(--el-text-color-disabled);
+      cursor: default;
+    }
+  }
+
+  > span {
+    display: inline-flex;
+    width: 25px;
+    align-items: center;
+    justify-content: center;
+    color: var(--el-text-color-placeholder);
+    font-size: 10.5px;
   }
 }
 

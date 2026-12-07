@@ -98,6 +98,13 @@ export interface WorkspaceOpenRequest {
   force?: boolean
 }
 
+/** 复制图片：本地图片给 path，远程图片给 url（路径优先） */
+export interface WorkspaceCopyImageRequest {
+  projectId: string
+  path?: string
+  url?: string
+}
+
 /** 拖出窗口：把某个本机路径交给系统，做成一次原生拖放（拖到资源管理器、聊天窗口、编辑器……） */
 export interface WorkspaceDragRequest {
   projectId: string

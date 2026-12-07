@@ -23,6 +23,7 @@ public class SsePlainEmitter {
     public static final String EVENT_DATA_PREFIX = "data:";
     SseFixedEmitter emitter;
     AtomicBoolean running = new AtomicBoolean(true);
+    volatile Thread worker = null;
     Runnable completionCallback = null;
     Consumer<Throwable> errorCallback = null;
     Runnable timeoutCallback = null;
@@ -189,6 +190,11 @@ public class SsePlainEmitter {
 
     public SsePlainEmitter abort() {
         running.set(false);
+        Thread target = worker;
+        if (null != target && target != Thread.currentThread()) target.interrupt();
+        try {
+            emitter.complete();
+        } catch (Exception ignored) {}
         return this;
     }
 
@@ -204,16 +210,22 @@ public class SsePlainEmitter {
     }
 
     public SseEmitter async(Runnable target) {
-        new Thread(() -> {
+        Thread thread = new Thread(() -> {
             try {
+                // 即使启动前已被停止也让业务线程进入 finally，调用方才可释放运行登记、锁与临时资源。
                 if (null != target) {
                     target.run();
                 }
             } catch (Exception ignored) {} finally {
                 // 若客户端主动断开连接，emitter.onCompletion()事件回调会先于该通知执行
-                emitter.complete(); // 通知完成，断开与客户端连接
+                try {
+                    emitter.complete(); // 通知完成，断开与客户端连接
+                } catch (Exception ignored) {}
+                worker = null;
             }
-        }).start();
+        });
+        worker = thread;
+        thread.start();
         return emitter;
     }
 

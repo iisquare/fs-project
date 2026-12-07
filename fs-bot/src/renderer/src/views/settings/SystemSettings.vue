@@ -1,17 +1,26 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useSkillStore } from '@renderer/stores/skill'
+import { useThemeStore } from '@renderer/stores/theme'
 import { useUpdateStore } from '@renderer/stores/update'
 import { errorMessage } from '@renderer/utils/ErrorUtil'
 import { desktopEmergencyShortcutLabel } from '../../../../shared/desktop'
+import type { ThemeMode } from '../../../../shared/theme'
+import {
+  captureShortcut,
+  DEFAULT_MESSAGE_SEARCH_SHORTCUT,
+  shortcutLabel
+} from '../../../../shared/shortcuts'
 
 const settings = useSettingsStore()
 const skillStore = useSkillStore()
+const theme = useThemeStore()
 const updateStore = useUpdateStore()
-const isMac = window.electron.process.platform === 'darwin'
-const emergencyStopShortcut = desktopEmergencyShortcutLabel(window.electron.process.platform)
+const platform = window.electron.process.platform
+const isMac = platform === 'darwin'
+const emergencyStopShortcut = desktopEmergencyShortcutLabel(platform)
 
 const apiUrl = ref(String(import.meta.env.VITE_APP_API_URL || ''))
 const websiteUrl = ref(String(import.meta.env.VITE_APP_WEBSITE_URL || ''))
@@ -20,6 +29,70 @@ const dataVersion = ref<number | null>(null)
 const pageLoading = ref(false)
 const pageError = ref('')
 const desktopPermissionDialog = ref(false)
+const shortcutSectionOpen = ref(false)
+const shortcutDialog = ref(false)
+const shortcutCandidate = ref('')
+const shortcutError = ref('')
+const shortcutCaptureRef = ref<HTMLButtonElement | null>(null)
+
+const themeOptions: Array<{
+  value: ThemeMode
+  label: string
+  description: string
+}> = [
+  {
+    value: 'system',
+    label: '跟随系统',
+    description: '自动匹配操作系统的浅色或深色外观'
+  },
+  {
+    value: 'light',
+    label: '浅色',
+    description: '始终使用明亮的界面'
+  },
+  {
+    value: 'dark',
+    label: '深色',
+    description: '始终使用低亮度的界面'
+  }
+]
+
+const messageSearchShortcutLabel = computed(() =>
+  shortcutLabel(settings.messageSearchShortcut, platform)
+)
+
+const fixedShortcuts = computed(() => [
+  {
+    name: '发送消息',
+    keys: 'Enter',
+    description: '输入框有内容时发送；候选菜单或输入法组词打开时仍由它们先处理 Enter'
+  },
+  {
+    name: '输入换行',
+    keys: isMac ? 'Shift + Enter / ⌘ + Enter' : 'Shift + Enter / Ctrl + Enter',
+    description: '保留多行输入习惯，不占用为可配置命令键'
+  },
+  {
+    name: '查找结果切换',
+    keys: 'Enter / Shift + Enter',
+    description: '对话内查找打开后跳到下一条、上一条命中，属于查找面板内固定操作'
+  },
+  {
+    name: '关闭菜单或浮层',
+    keys: 'Esc',
+    description: '关闭查找、菜单、选择框与弹层，属于通用取消操作'
+  },
+  {
+    name: '调整对话缩放',
+    keys: isMac ? '⌘ + 滚轮' : 'Ctrl + 滚轮',
+    description: '仅在指针位于消息气泡上时生效'
+  },
+  {
+    name: '桌面操作紧急停止',
+    keys: emergencyStopShortcut,
+    description: '桌面托管期间释放输入并终止任务；安全保护固定保留'
+  }
+])
 
 /** 工作区外访问策略：请求批准 / 帮我批准 / 自动拒绝 / 完全访问权限 */
 const policies = [
@@ -70,7 +143,8 @@ async function load(): Promise<void> {
   try {
     const results = await Promise.allSettled([
       settings.fetchSettings(),
-      skillStore.fetchInstalled()
+      skillStore.fetchInstalled(),
+      theme.initialize()
     ])
     const failure = results.find(
       (item): item is PromiseRejectedResult => 'rejected' === item.status
@@ -95,6 +169,15 @@ async function changeAutoStart(value: unknown): Promise<void> {
     await settings.toggleAutoStart(value === true)
   } catch (error) {
     ElMessage.error(errorMessage(error, '开机启动设置失败'))
+  }
+}
+
+async function changeTheme(value: ThemeMode): Promise<void> {
+  if (theme.mode === value || theme.changing) return
+  try {
+    await theme.setMode(value)
+  } catch (error) {
+    ElMessage.error(errorMessage(error, '主题切换失败'))
   }
 }
 
@@ -159,6 +242,72 @@ async function checkUpdate(): Promise<void> {
     ElMessage.success(`当前已是最新版本 v${result.currentVersion}`)
   }
 }
+
+async function openShortcutDialog(): Promise<void> {
+  shortcutCandidate.value = settings.messageSearchShortcut
+  shortcutError.value = ''
+  shortcutDialog.value = true
+  await nextTick()
+  shortcutCaptureRef.value?.focus()
+}
+
+function focusShortcutCapture(): void {
+  shortcutCaptureRef.value?.focus()
+}
+
+function onShortcutKeydown(event: KeyboardEvent): void {
+  if (event.isComposing || 229 === event.keyCode) return
+  event.preventDefault()
+  event.stopPropagation()
+  if ('Escape' === event.key) {
+    shortcutDialog.value = false
+    return
+  }
+  if (
+    ('Backspace' === event.key || 'Delete' === event.key) &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey
+  ) {
+    shortcutCandidate.value = ''
+    shortcutError.value = '保存后将不再使用快捷键，仍可从右上菜单打开查找'
+    return
+  }
+  const captured = captureShortcut(event, platform)
+  if (!captured.valid) {
+    shortcutError.value = captured.reason
+    return
+  }
+  shortcutCandidate.value = captured.binding
+  shortcutError.value = ''
+}
+
+async function saveMessageSearchShortcut(): Promise<void> {
+  try {
+    await settings.setMessageSearchShortcut(shortcutCandidate.value)
+    shortcutDialog.value = false
+    ElMessage.success(
+      shortcutCandidate.value
+        ? `对话内查找快捷键已设为 ${shortcutLabel(shortcutCandidate.value, platform)}`
+        : '已删除对话内查找快捷键，仍可从右上菜单打开'
+    )
+  } catch (error) {
+    shortcutError.value = errorMessage(error, '快捷键保存失败')
+  }
+}
+
+function clearMessageSearchShortcut(): void {
+  shortcutCandidate.value = ''
+  shortcutError.value = '保存后将不再使用快捷键，仍可从右上菜单打开查找'
+  void nextTick(() => shortcutCaptureRef.value?.focus())
+}
+
+function restoreDefaultMessageSearchShortcut(): void {
+  shortcutCandidate.value = DEFAULT_MESSAGE_SEARCH_SHORTCUT
+  shortcutError.value = ''
+  void nextTick(() => shortcutCaptureRef.value?.focus())
+}
 </script>
 
 <template>
@@ -166,7 +315,7 @@ async function checkUpdate(): Promise<void> {
     <div class="ui-page-header">
       <div class="ui-page-header__copy">
         <h1 class="ui-page-title">系统设置</h1>
-        <p class="ui-page-desc">管理客户端启动、升级、服务端连接与本地访问权限。</p>
+        <p class="ui-page-desc">管理客户端外观、启动、升级、快捷键、服务端连接与本地访问权限。</p>
       </div>
     </div>
 
@@ -180,6 +329,66 @@ async function checkUpdate(): Promise<void> {
     >
       <el-button text type="primary" size="small" @click="load">重试</el-button>
     </el-alert>
+
+    <h2 class="section-title">外观</h2>
+    <div class="settings-card theme-settings-card">
+      <div class="setting-label theme-setting-label">
+        <span class="setting-title">界面主题</span>
+        <span class="setting-desc">
+          当前显示为{{ theme.resolved === 'dark' ? '深色' : '浅色' }}；切换后立即应用并保存到本机。
+        </span>
+      </div>
+      <div class="theme-options" role="radiogroup" aria-label="界面主题">
+        <button
+          v-for="option in themeOptions"
+          :key="option.value"
+          type="button"
+          class="theme-option"
+          :class="[`theme-option--${option.value}`, { 'is-selected': theme.mode === option.value }]"
+          role="radio"
+          :aria-checked="theme.mode === option.value"
+          :disabled="theme.changing"
+          @click="changeTheme(option.value)"
+        >
+          <span class="theme-preview" aria-hidden="true">
+            <template v-if="option.value === 'system'">
+              <span class="theme-preview__mini theme-preview__mini--light">
+                <i />
+                <i />
+              </span>
+              <span class="theme-preview__mini theme-preview__mini--dark">
+                <i />
+                <i />
+              </span>
+            </template>
+            <template v-else>
+              <span class="theme-preview__side" />
+              <span class="theme-preview__main">
+                <i />
+                <i />
+                <i />
+              </span>
+            </template>
+            <span v-if="theme.mode === option.value" class="theme-option__check">
+              <svg viewBox="0 0 16 16">
+                <path
+                  d="m3.6 8.2 2.8 2.7 6-5.8"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+          </span>
+          <span class="theme-option__copy">
+            <strong>{{ option.label }}</strong>
+            <small>{{ option.description }}</small>
+          </span>
+        </button>
+      </div>
+    </div>
 
     <h2 class="section-title">启动与更新</h2>
     <div class="settings-card">
@@ -412,6 +621,86 @@ async function checkUpdate(): Promise<void> {
     </div>
 
     <el-dialog
+      v-model="shortcutDialog"
+      class="shortcut-dialog"
+      width="min(520px, calc(100vw - 40px))"
+      :close-on-click-modal="false"
+      align-center
+      @opened="focusShortcutCapture"
+      @closed="shortcutError = ''"
+    >
+      <template #header>
+        <div class="shortcut-dialog-header">
+          <span class="shortcut-dialog-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24">
+              <rect
+                x="3"
+                y="5"
+                width="18"
+                height="14"
+                rx="3"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+              />
+              <path
+                d="M7 9.5h2M12 9.5h2M17 9.5h1M7 13h1M10 13h4M16 13h1M8 16.5h8"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+              />
+            </svg>
+          </span>
+          <div>
+            <h3>设置对话内查找快捷键</h3>
+            <p>点击下方按键区，然后直接按下新的组合键。</p>
+          </div>
+        </div>
+      </template>
+
+      <button
+        ref="shortcutCaptureRef"
+        type="button"
+        class="shortcut-recorder"
+        :class="{ 'is-empty': !shortcutCandidate }"
+        @click="shortcutCaptureRef?.focus()"
+        @keydown="onShortcutKeydown"
+      >
+        <span>{{ shortcutCandidate ? shortcutLabel(shortcutCandidate, platform) : '未设置' }}</span>
+        <small> 需要包含 Ctrl / Cmd 或 Alt，可搭配字母、数字、空格、F1-F12；Backspace 清除 </small>
+      </button>
+      <p v-if="shortcutError" class="shortcut-dialog-error" role="alert">{{ shortcutError }}</p>
+      <p class="shortcut-dialog-note">
+        保存后生效，取消不会改动现有快捷键。修改只影响对话内查找；若组合键已被其它应用占用，
+        系统可能优先响应其它程序，建议使用 Ctrl / Cmd + Shift + 字母这类较少冲突的组合。
+      </p>
+
+      <template #footer>
+        <div class="shortcut-dialog-footer">
+          <el-button
+            text
+            :disabled="DEFAULT_MESSAGE_SEARCH_SHORTCUT === shortcutCandidate"
+            @click="restoreDefaultMessageSearchShortcut"
+          >
+            恢复默认
+          </el-button>
+          <el-button
+            text
+            type="danger"
+            :disabled="!shortcutCandidate"
+            @click="clearMessageSearchShortcut"
+          >
+            删除快捷键
+          </el-button>
+          <span class="shortcut-dialog-footer__spacer" />
+          <el-button @click="shortcutDialog = false">取消</el-button>
+          <el-button type="primary" @click="saveMessageSearchShortcut">保存</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <el-dialog
       v-if="isMac"
       v-model="desktopPermissionDialog"
       class="desktop-permission-dialog"
@@ -531,6 +820,75 @@ async function checkUpdate(): Promise<void> {
       </template>
     </el-dialog>
 
+    <div class="shortcut-section-heading">
+      <h2 class="section-title">快捷键</h2>
+      <button
+        type="button"
+        class="shortcut-section-toggle"
+        :class="{ 'is-open': shortcutSectionOpen }"
+        :aria-expanded="shortcutSectionOpen"
+        aria-controls="shortcut-settings-content"
+        @click="shortcutSectionOpen = !shortcutSectionOpen"
+      >
+        <span>{{ shortcutSectionOpen ? '收起' : '展开' }}</span>
+        <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+          <path
+            d="m6 3.6 4.4 4.4L6 12.4"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.4"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </button>
+    </div>
+    <div v-show="shortcutSectionOpen" id="shortcut-settings-content" class="settings-card">
+      <div class="setting-desc policy-desc">
+        对话内查找的快捷键可以修改；发送、换行、关闭浮层、缩放与紧急停止按默认方式使用。
+      </div>
+      <div class="setting-item shortcut-configurable">
+        <div class="setting-label">
+          <span class="setting-title">对话内查找</span>
+          <span class="setting-desc">
+            打开当前对话的关键词定位；点击右侧当前快捷键进入设置，失效时仍可从右上角「更多 →
+            查找消息」进入
+          </span>
+        </div>
+        <button
+          type="button"
+          class="shortcut-binding"
+          :class="{ 'is-empty': !settings.messageSearchShortcut }"
+          title="打开快捷键设置"
+          @click="openShortcutDialog"
+        >
+          <span>{{ messageSearchShortcutLabel }}</span>
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+            <path
+              d="M3.1 12.9l.5-2.5 6.9-6.9a1.3 1.3 0 0 1 1.9 0l1 1a1.3 1.3 0 0 1 0 1.9l-6.9 6.9-2.5.5z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.2"
+              stroke-linejoin="round"
+            />
+          </svg>
+        </button>
+      </div>
+      <el-divider />
+      <template v-for="(item, index) in fixedShortcuts" :key="item.name">
+        <el-divider v-if="index > 0" />
+        <div class="setting-item shortcut-fixed-item">
+          <div class="setting-label">
+            <span class="setting-title">{{ item.name }}</span>
+            <span class="setting-desc">{{ item.description }}</span>
+          </div>
+          <div class="shortcut-fixed-value">
+            <kbd>{{ item.keys }}</kbd>
+          </div>
+        </div>
+      </template>
+    </div>
+
     <h2 class="section-title">版本信息</h2>
     <div class="settings-card">
       <div class="setting-item">
@@ -557,6 +915,225 @@ async function checkUpdate(): Promise<void> {
   margin-bottom: 16px;
 }
 
+.theme-settings-card {
+  padding: 18px 22px 20px;
+}
+
+.theme-setting-label {
+  margin: 0 0 16px;
+}
+
+.theme-options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.theme-option {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--ui-card-border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--el-fill-color-lighter) 54%, transparent);
+  color: var(--ev-c-text-1);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.16s,
+    background-color 0.16s,
+    box-shadow 0.16s;
+
+  &:hover:not(:disabled) {
+    border-color: var(--el-color-primary-light-5);
+    background: var(--el-fill-color-lighter);
+  }
+
+  &:focus-visible {
+    border-color: var(--el-color-primary);
+    outline: none;
+    box-shadow: 0 0 0 3px var(--el-color-primary-light-9);
+  }
+
+  &.is-selected {
+    border-color: color-mix(in srgb, var(--el-color-primary) 72%, var(--el-border-color));
+    background: var(--el-color-primary-light-9);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--el-color-primary) 18%, transparent);
+  }
+
+  &:disabled {
+    cursor: wait;
+    opacity: 0.72;
+  }
+}
+
+.theme-preview {
+  position: relative;
+  display: flex;
+  height: 62px;
+  overflow: hidden;
+  border: 1px solid rgb(0 0 0 / 10%);
+  border-radius: 7px;
+  background: #f4f6f8;
+
+  &::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+    border: 1px solid rgb(255 255 255 / 45%);
+    border-radius: inherit;
+    pointer-events: none;
+  }
+}
+
+.theme-preview__side {
+  flex: none;
+  width: 28%;
+  background: #e9edf1;
+  border-right: 1px solid #dce1e6;
+}
+
+.theme-preview__main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 9px;
+
+  i {
+    display: block;
+    height: 4px;
+    border-radius: 999px;
+    background: #c9d0d8;
+
+    &:first-child {
+      width: 62%;
+      height: 6px;
+      background: #aeb8c3;
+    }
+
+    &:last-child {
+      width: 74%;
+    }
+  }
+}
+
+.theme-option--dark .theme-preview {
+  border-color: rgb(255 255 255 / 10%);
+  background: #141414;
+
+  &::after {
+    border-color: rgb(255 255 255 / 7%);
+  }
+
+  .theme-preview__side {
+    background: #0d0d0d;
+    border-right-color: #303030;
+  }
+
+  .theme-preview__main i {
+    background: #55585c;
+
+    &:first-child {
+      background: #85898e;
+    }
+  }
+}
+
+.theme-option--system .theme-preview {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  padding: 8px;
+  border-color: #dbe0e5;
+  background: #eef1f4;
+}
+
+.theme-preview__mini {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 7px;
+  overflow: hidden;
+  border-radius: 5px;
+
+  &::before {
+    width: 5px;
+    height: 5px;
+    content: '';
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  i {
+    display: block;
+    width: 88%;
+    height: 3px;
+    border-radius: 999px;
+    background: currentColor;
+    opacity: 0.48;
+
+    &:last-child {
+      width: 62%;
+    }
+  }
+
+  &--light {
+    color: #87919d;
+    background: #fbfcfd;
+    box-shadow: inset 0 0 0 1px #d8dee5;
+  }
+
+  &--dark {
+    color: #8d96a3;
+    background: #171b22;
+    box-shadow: inset 0 0 0 1px #343c48;
+  }
+}
+
+.theme-option__check {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--el-color-primary);
+  color: #fff;
+  box-shadow: 0 2px 7px rgb(0 0 0 / 24%);
+
+  svg {
+    width: 13px;
+    height: 13px;
+  }
+}
+
+.theme-option__copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+
+  strong {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  small {
+    color: var(--ev-c-text-3);
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+}
+
 .settings-card {
   padding: 14px 22px;
   background: var(--ui-surface);
@@ -578,6 +1155,51 @@ async function checkUpdate(): Promise<void> {
 
   &:first-of-type {
     margin-top: 0;
+  }
+}
+
+.shortcut-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 28px 2px 12px;
+
+  .section-title {
+    margin: 0;
+  }
+}
+
+.shortcut-section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ev-c-text-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    color 0.16s,
+    background-color 0.16s;
+
+  svg {
+    transform: rotate(90deg);
+    transition: transform 0.16s;
+  }
+
+  &:hover,
+  &:focus-visible {
+    background: var(--el-fill-color-light);
+    color: var(--el-color-primary);
+    outline: none;
+  }
+
+  &.is-open svg {
+    transform: rotate(-90deg);
   }
 }
 
@@ -701,11 +1323,216 @@ async function checkUpdate(): Promise<void> {
   color: var(--ev-c-text-3);
 }
 
+.shortcut-configurable {
+  align-items: flex-start;
+
+  .setting-label {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.shortcut-binding {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 82px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+  color: var(--el-text-color-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition:
+    color 0.16s,
+    border-color 0.16s,
+    background-color 0.16s;
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--el-color-primary-light-5);
+    background: var(--el-color-primary-light-9);
+    color: var(--el-color-primary);
+    outline: none;
+  }
+
+  &.is-empty {
+    border-style: dashed;
+    color: var(--el-text-color-placeholder);
+  }
+}
+
+.shortcut-fixed-item {
+  align-items: flex-start;
+
+  .setting-label {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.shortcut-fixed-value {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+
+  kbd {
+    min-height: 27px;
+    padding: 4px 8px;
+    border: 1px solid var(--el-border-color-lighter);
+    border-bottom-width: 2px;
+    border-radius: 6px;
+    background: var(--el-fill-color-lighter);
+    color: var(--el-text-color-regular);
+    font-family: inherit;
+    font-size: 11.5px;
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+}
+
+:global(.shortcut-dialog.el-dialog) {
+  overflow: hidden;
+  border: 1px solid var(--ui-card-border);
+  border-radius: 18px;
+  box-shadow: var(--ui-dialog-shadow);
+}
+
+:global(.shortcut-dialog .el-dialog__header) {
+  padding: 22px 24px 0;
+}
+
+:global(.shortcut-dialog .el-dialog__body) {
+  padding: 18px 24px 8px;
+}
+
+:global(.shortcut-dialog .el-dialog__footer) {
+  padding: 14px 24px 20px;
+}
+
+.shortcut-dialog-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+
+  h3 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 650;
+    line-height: 1.3;
+    color: var(--ev-c-text-1);
+  }
+
+  p {
+    margin: 4px 0 0;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--ev-c-text-3);
+  }
+}
+
+.shortcut-dialog-icon {
+  display: grid;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  place-items: center;
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  border: 1px solid var(--el-color-primary-light-7);
+  border-radius: 12px;
+
+  svg {
+    width: 24px;
+    height: 24px;
+  }
+}
+
+.shortcut-recorder {
+  display: flex;
+  width: 100%;
+  min-height: 92px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 14px;
+  border: 1px dashed var(--el-color-primary-light-5);
+  border-radius: 12px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    border-color 0.16s,
+    background-color 0.16s,
+    box-shadow 0.16s;
+
+  > span {
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: 0.02em;
+  }
+
+  small {
+    max-width: 360px;
+    color: var(--ev-c-text-3);
+    font-size: 11.5px;
+    line-height: 1.55;
+    text-align: center;
+  }
+
+  &:focus-visible {
+    border-style: solid;
+    border-color: var(--el-color-primary);
+    outline: none;
+    box-shadow: 0 0 0 3px var(--el-color-primary-light-8);
+  }
+
+  &.is-empty {
+    border-color: var(--el-border-color);
+    background: var(--el-fill-color-lighter);
+    color: var(--el-text-color-placeholder);
+  }
+}
+
+.shortcut-dialog-error {
+  margin-top: 9px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-color-danger);
+}
+
+.shortcut-dialog-note {
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--ev-c-text-3);
+}
+
+.shortcut-dialog-footer {
+  display: flex;
+  width: 100%;
+  align-items: center;
+}
+
+.shortcut-dialog-footer__spacer {
+  flex: 1;
+}
+
 :global(.desktop-permission-dialog.el-dialog) {
   overflow: hidden;
   border: 1px solid var(--ui-card-border);
   border-radius: 18px;
-  box-shadow: 0 24px 80px rgba(15, 23, 42, 0.2);
+  box-shadow: var(--ui-dialog-shadow);
 }
 
 :global(.desktop-permission-dialog .el-dialog__header) {
@@ -885,6 +1712,21 @@ async function checkUpdate(): Promise<void> {
 }
 
 @media (max-width: 520px) {
+  .theme-settings-card {
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+
+  .theme-options {
+    grid-template-columns: 1fr;
+  }
+
+  .theme-option {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    align-items: center;
+  }
+
   .permission-dialog-header {
     align-items: flex-start;
   }

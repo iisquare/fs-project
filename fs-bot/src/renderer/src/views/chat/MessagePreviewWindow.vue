@@ -8,6 +8,7 @@ import ChatMarkdown from '@renderer/components/Chat/ChatMarkdown.vue'
 import ChatDisplayMenu from '@renderer/components/Chat/ChatDisplayMenu.vue'
 import LayoutIcon from '@renderer/components/Layout/LayoutIcon.vue'
 import { vditorCdn } from '@renderer/core/VditorMarkdown'
+import { useThemeStore } from '@renderer/stores/theme'
 import type { MessageExportFormat, MessagePreviewPayload } from '../../../../shared/message-export'
 
 interface ChatMarkdownHandle {
@@ -21,6 +22,7 @@ interface ScrollbarHandle {
 }
 
 const route = useRoute()
+const theme = useThemeStore()
 const windowId = String(route.query.windowId ?? '').trim()
 const payload = ref<MessagePreviewPayload | null>(null)
 const loading = ref(true)
@@ -100,6 +102,17 @@ watch(
     localStorage.setItem(DISPLAY_SETTINGS_KEY, JSON.stringify(display))
   },
   { deep: true }
+)
+
+watch(
+  () => theme.resolved,
+  (resolved) => {
+    markdownEditor?.setTheme(
+      'dark' === resolved ? 'dark' : 'classic',
+      'dark' === resolved ? 'dark' : 'light',
+      'dark' === resolved ? 'github-dark' : 'github'
+    )
+  }
 )
 
 watch(
@@ -215,7 +228,7 @@ function mountMarkdownEditor(): void {
     minHeight: 0,
     width: '100%',
     icon: 'material',
-    theme: 'classic',
+    theme: 'dark' === theme.resolved ? 'dark' : 'classic',
     tab: '  ',
     toolbar: [],
     toolbarConfig: { hide: true, pin: false },
@@ -681,11 +694,11 @@ onBeforeUnmount(() => {
   color: var(--el-text-color-primary);
   background:
     radial-gradient(circle at 12% -8%, rgb(64 158 255 / 10%), transparent 30%),
-    linear-gradient(180deg, #f5f7fa 0%, #f0f2f5 100%);
+    var(--el-bg-color-page);
 
   &.is-markdown-editor {
     --preview-toolbar-height: 54px;
-    background: #eef1f5;
+    background: var(--el-fill-color-light);
   }
 }
 
@@ -789,7 +802,7 @@ onBeforeUnmount(() => {
   min-height: 0;
   padding: 12px;
   overflow: hidden;
-  background: #eef1f5;
+  background: var(--el-fill-color-light);
 
   :deep(.el-splitter-panel) {
     min-width: 0;
@@ -887,7 +900,7 @@ onBeforeUnmount(() => {
 .editor-source-scroll {
   flex: 1 1 auto;
   min-height: 0;
-  background: #fbfcfe;
+  background: var(--el-bg-color);
 
   :deep(.el-scrollbar__wrap) {
     overscroll-behavior: contain;
@@ -917,7 +930,12 @@ onBeforeUnmount(() => {
   min-height: 100%;
   padding: 18px 12px 42px 0;
   color: var(--el-text-color-placeholder);
-  background: linear-gradient(90deg, #f6f8fb 0%, #f8fafc 78%, rgb(248 250 252 / 70%) 100%);
+  background: linear-gradient(
+    90deg,
+    var(--el-bg-color) 0%,
+    var(--el-fill-color-lighter) 78%,
+    color-mix(in srgb, var(--el-fill-color-lighter) 70%, transparent) 100%
+  );
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
   font-size: 11px;
   line-height: 24px;
@@ -962,7 +980,7 @@ onBeforeUnmount(() => {
     padding: 18px 24px 42px 14px;
     overflow: visible;
     color: var(--el-text-color-primary);
-    background: #fbfcfe;
+    background: var(--el-bg-color);
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
     font-size: 13px;
     line-height: 24px;
@@ -1012,7 +1030,7 @@ onBeforeUnmount(() => {
 .editor-preview-scroll {
   flex: 1 1 auto;
   min-height: 0;
-  background: #f5f6f8;
+  background: var(--el-fill-color-lighter);
 }
 
 .editor-preview-paper {

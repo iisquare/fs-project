@@ -10,6 +10,7 @@ import com.iisquare.fs.web.agent.entity.ToolMethod;
 import com.iisquare.fs.web.agent.core.AgenticNodeContext;
 import com.iisquare.fs.web.agent.core.AgenticNodeHandler;
 import com.iisquare.fs.web.agent.core.AgenticRuntime;
+import com.iisquare.fs.web.agent.core.AgenticCancellation;
 import com.iisquare.fs.web.agent.core.AgentGatewayAuth;
 import com.iisquare.fs.web.agent.tool.DocumentParser;
 import com.hubspot.jinjava.Jinjava;
@@ -87,6 +88,7 @@ public class IterationNodeHandler implements AgenticNodeHandler {
         boolean parallel = data.at("/parallel").asBoolean(false) && items.size() > 1;
         if (parallel) return iterationParallel(ctx, id, data, items, outputs, context, history, itemName, indexName, outputVariable, outputName);
         for (int index = 0; index < items.size(); index++) {
+            ctx.runtime().checkCancelled();
             ObjectNode scope = DPUtil.objectNode();
             scope.set(itemName, DPUtil.toJSON(items.get(index)));
             scope.put(indexName, index);
@@ -130,6 +132,7 @@ public class IterationNodeHandler implements AgenticNodeHandler {
         String parentAnswerSource = ctx.runtime().answerSource();
         java.util.function.BiFunction<Integer, String, ObjectNode> parentInvoker = agenticInvokeTool.invoker();
         AgentGatewayAuth.Context parentGatewayAuth = gatewayAuth.get();
+        AgenticCancellation parentCancellation = ctx.runtime().cancellation();
         int threads = Math.min(items.size(), Math.max(1, data.at("/parallelCount").asInt(1)));
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         try {
@@ -137,6 +140,7 @@ public class IterationNodeHandler implements AgenticNodeHandler {
             for (int index = 0; index < items.size(); index++) {
                 final int current = index;
                 futures.add(pool.submit(() -> {
+                    ctx.runtime().cancellation(parentCancellation);
                     // 请求上下文不随线程自动继承：内部 RPC（数据主题、数据集查询等）要透传登录用户
                     RequestAttributes requestAttributes = RequestContextHolder.getRequestAttributes();
                     if (null != requestAttributes) RequestContextHolder.setRequestAttributes(requestAttributes);
@@ -167,6 +171,7 @@ public class IterationNodeHandler implements AgenticNodeHandler {
                     Map<String, ObjectNode> scopedOutputs = new LinkedHashMap<>(outputs);
                     Map<String, Object> scopedContext = new LinkedHashMap<>(context);
                     try {
+                        ctx.runtime().checkCancelled();
                         ctx.runChildren(containerId, scopedOutputs, scopedContext, history, current);
                         Object value = ctx.value(outputVariable, scopedOutputs, scopedContext);
                         synchronized (context) {
@@ -174,6 +179,9 @@ public class IterationNodeHandler implements AgenticNodeHandler {
                         }
                         return ctx.blank(value) && "removed".equals(errorMode) ? null : value;
                     } catch (Exception e) {
+                        if (null != parentCancellation && parentCancellation.isStopped()) {
+                            throw new IllegalStateException("迭代执行已停止", e);
+                        }
                         if ("terminated".equals(errorMode)) {
                             throw new IllegalStateException("迭代第 " + (current + 1) + " 项执行失败：" + ctx.message(e));
                         }
@@ -184,6 +192,7 @@ public class IterationNodeHandler implements AgenticNodeHandler {
                         ctx.runtime().stepSink(null);
                         ctx.runtime().roundSink(null);
                         agenticInvokeTool.invoker(null);
+                        ctx.runtime().cancellation(null);
                         gatewayAuth.clear();
                         RequestContextHolder.resetRequestAttributes();
                     }
@@ -191,6 +200,7 @@ public class IterationNodeHandler implements AgenticNodeHandler {
             }
             ArrayNode results = DPUtil.arrayNode();
             for (Future<Object> future : futures) {
+                ctx.runtime().checkCancelled();
                 Object value = future.get();
                 if (null == value) continue;
                 results.add(DPUtil.toJSON(value));

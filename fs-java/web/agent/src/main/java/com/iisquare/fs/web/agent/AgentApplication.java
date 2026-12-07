@@ -10,6 +10,8 @@ import org.springframework.cloud.openfeign.EnableFeignClients;
 import org.springframework.context.annotation.ComponentScan;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 
+import java.util.TimeZone;
+
 /**
  * 智能体服务：智能体应用、模型对话、知识库、插件管理（工具、技能、MCP）
  *
@@ -32,6 +34,7 @@ import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 public class AgentApplication {
 
     public static void main(String[] args) {
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Shanghai"));
         new SpringApplicationBuilder(AgentApplication.class).beanNameGenerator(new BeanNameGenerator()).run(args);
     }
 

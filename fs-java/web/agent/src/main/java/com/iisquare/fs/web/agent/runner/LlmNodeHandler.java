@@ -43,7 +43,6 @@ import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -95,10 +94,11 @@ public class LlmNodeHandler implements AgenticNodeHandler {
         }
         ArrayNode messages = json.putArray("messages");
         String system = ctx.text(data.at("/systemPrompt").asText(""));
+        String userPrompt = ctx.text(data.at("/prompt").asText(""));
         if (!DPUtil.empty(system)) messages.addObject().put("role", "system").put("content", system);
         // 多轮对话：历史消息插在系统提示词与本次输入之间
         for (JsonNode item : ctx.historyMessages(data)) messages.add(item);
-        messages.addObject().put("role", "user").put("content", ctx.text(data.at("/prompt").asText("")));
+        messages.addObject().put("role", "user").put("content", userPrompt);
         ArrayNode calls = DPUtil.arrayNode();
         // ReAct 调用链：逐轮记下模型输出（思考 + 内容）与该轮触发的工具调用及其返回结果
         ArrayNode rounds = DPUtil.arrayNode();
@@ -121,6 +121,7 @@ public class LlmNodeHandler implements AgenticNodeHandler {
         // 收尾标记：达到总上限后工具被禁用、模型按已有信息作答，调用方可据此提示用户或提高上限
         boolean wrapped = false;
         for (int round = 0; round < maxRounds; round++) {
+            ctx.runtime().checkCancelled();
             boolean closing = react && round == maxRounds - 1;
             if (closing) {
                 // 收尾轮：撤掉还在链上的接续提醒，换成收尾引导语（两条并存只会互相打架）
@@ -144,6 +145,8 @@ public class LlmNodeHandler implements AgenticNodeHandler {
             roundNode.put("round", round + 1);
             roundNode.put("content", message.at("/content").asText(""));
             roundNode.put("reasoning", message.at("/reasoning_content").asText(""));
+            // 模型这一轮已给出内容：在工具调用前先推给前端，便于看清模型为何选择下一步。
+            ctx.runtime().emitRound(roundEvent(round + 1, maxRounds, "running", null, message));
             ArrayNode roundCalls = roundNode.putArray("calls");
             // 没有工具调用（或该字段缺失）时结束循环：at() 取不到返回 MissingNode，不能直接强转
             JsonNode toolCalls = message.at("/tool_calls");
@@ -159,6 +162,7 @@ public class LlmNodeHandler implements AgenticNodeHandler {
             }
             messages.add(message.deepCopy());
             for (JsonNode call : toolCalls) {
+                ctx.runtime().checkCancelled();
                 ObjectNode record = DPUtil.objectNode();
                 record.put("id", call.at("/id").asText(""));
                 String name = call.at("/function/name").asText("");
@@ -171,12 +175,17 @@ public class LlmNodeHandler implements AgenticNodeHandler {
                 ObjectNode begin = DPUtil.objectNode();
                 begin.put("id", record.at("/id").asText(""));
                 begin.put("method", name);
+                // 参数在调用开始时一并下发：长耗时工具执行期间也能核对模型实际传入的值
+                begin.set("args", record.at("/args").deepCopy());
                 ctx.runtime().emitRound(roundEvent(round + 1, maxRounds, "calling", begin));
                 try {
                     tool = ctx.invokeTool(data, name, args, "brief");
                     record.put("status", 1);
                     record.set("result", ctx.summary(DPUtil.toJSON(tool)));
                 } catch (Exception e) {
+                    if (ctx.runtime().cancellation() != null && ctx.runtime().cancellation().isStopped()) {
+                        throw e;
+                    }
                     record.put("status", 2);
                     record.put("error", ctx.message(e));
                 }
@@ -194,8 +203,9 @@ public class LlmNodeHandler implements AgenticNodeHandler {
             }
         }
         // 实时进度：本节点的 ReAct 轮次结束（收尾由节点级 step 事件负责）
-        ctx.runtime().emitRound(roundEvent(rounds.size(), maxRounds, "completed", null));
         if (null == result) throw new IllegalStateException("模型未返回内容");
+        JsonNode completedMessage = result.at("/choices/0/message");
+        ctx.runtime().emitRound(roundEvent(rounds.size(), maxRounds, "completed", null, completedMessage));
         JsonNode choice = result.at("/choices/0");
         ObjectNode value = DPUtil.objectNode();
         value.put("text", choice.at("/message/content").asText(""));
@@ -219,11 +229,25 @@ public class LlmNodeHandler implements AgenticNodeHandler {
      * 节点标识由运行时补上，前端据此把执行过程实时画出来。
      */
     protected ObjectNode roundEvent(int round, int maxRounds, String state, ObjectNode call) {
+        return roundEvent(round, maxRounds, state, call, null);
+    }
+
+    /**
+     * 带模型中间输出的轮次事件：模型完成本轮推理后，把 content / reasoning 一并推给前端；
+     * 工具参数仍在每次调用开始时单独推送，二者都能在运行过程中查看。
+     */
+    protected ObjectNode roundEvent(int round, int maxRounds, String state, ObjectNode call, JsonNode message) {
         ObjectNode node = DPUtil.objectNode();
         node.put("round", round);
         node.put("maxRounds", maxRounds);
         node.put("state", DPUtil.parseString(state));
         if (null != call) node.set("call", call);
+        if (null != message) {
+            JsonNode content = message.at("/content");
+            JsonNode reasoning = message.at("/reasoning_content");
+            if (!content.isMissingNode()) node.set("content", content.deepCopy());
+            if (!reasoning.isMissingNode()) node.set("reasoning", reasoning.deepCopy());
+        }
         return node;
     }
 

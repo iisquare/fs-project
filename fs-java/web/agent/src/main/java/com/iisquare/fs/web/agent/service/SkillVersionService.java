@@ -27,8 +27,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.interceptor.TransactionAspectSupport;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -204,11 +205,8 @@ public class SkillVersionService extends JPAServiceBase {
 
     /** 某个技能下最新的一个启用版本：只取一行，供技能卡片的版本标签直接显示（不必先取整份清单） */
     public ObjectNode latestEnabled(Integer skillId) {
-        List<SkillVersion> rows = versionDao.findAll((root, query, cb) -> cb.and(
-                        cb.equal(root.get("skillId"), skillId), cb.equal(root.get("status"), 1)),
-                PageRequest.of(0, 1, Sort.by(Sort.Order.desc("id")))).getContent();
-        if (rows.isEmpty()) return null;
-        SkillVersion latest = rows.get(0);
+        SkillVersion latest = latestEnabledEntity(skillId);
+        if (null == latest) return null;
         ObjectNode node = DPUtil.objectNode();
         node.put("id", latest.getId());
         node.put("name", DPUtil.parseString(latest.getName()));
@@ -216,6 +214,22 @@ public class SkillVersionService extends JPAServiceBase {
         node.put("fileSize", null == latest.getFileSize() ? 0L : latest.getFileSize());
         node.put("createdTime", null == latest.getCreatedTime() ? 0L : latest.getCreatedTime());
         return node;
+    }
+
+    public SkillVersion latestEnabledEntity(Integer skillId) {
+        List<SkillVersion> rows = versionDao.findAll((root, query, cb) -> cb.and(
+                        cb.equal(root.get("skillId"), skillId), cb.equal(root.get("status"), 1)),
+                PageRequest.of(0, 1, Sort.by(Sort.Order.desc("id")))).getContent();
+        if (rows.isEmpty()) return null;
+        return rows.get(0);
+    }
+
+    /** 管理端为共享技能选择安装版本：只返回启用版本，按由新到旧排列。 */
+    public List<SkillVersion> enabled(Integer skillId) {
+        if (null == skillId || skillId < 1) return new ArrayList<>();
+        return versionDao.findAll((root, query, cb) -> cb.and(
+                        cb.equal(root.get("skillId"), skillId), cb.equal(root.get("status"), 1)),
+                Sort.by(Sort.Order.desc("id")));
     }
 
     /**
@@ -243,9 +257,10 @@ public class SkillVersionService extends JPAServiceBase {
      */
     public boolean authorized(Skill info, HttpServletRequest request) {
         if (null == info) return false;
+        // 未配置授权角色表示不限制，所有登录用户都可使用。
+        if (DPUtil.empty(info.getRoleIds())) return true;
         Set<Integer> allowed = new LinkedHashSet<>(DPUtil.parseIntList(info.getRoleIds()));
-        if (allowed.isEmpty()) return true;
-        return !Collections.disjoint(allowed, rbacService.roleIds(request));
+        return !allowed.isEmpty() && !Collections.disjoint(allowed, rbacService.roleIds(request));
     }
 
     public Map<String, Object> remove(List<Integer> ids) {

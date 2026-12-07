@@ -320,7 +320,7 @@ provide('logout', logout)
   overflow: hidden;
   border: 1px solid var(--ui-card-border);
   border-radius: 18px;
-  box-shadow: 0 24px 80px rgba(15, 23, 42, 0.22);
+  box-shadow: var(--ui-dialog-shadow);
 }
 
 :global(.desktop-stop-dialog .el-dialog__header) {

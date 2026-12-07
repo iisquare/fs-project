@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'path'
 import { parse, stringify } from 'smol-toml'
 import { normalizeDesktopApprovalPolicy } from './desktop-policy'
+import { DEFAULT_MESSAGE_SEARCH_SHORTCUT, normalizeShortcut } from '../shared/shortcuts'
+import { normalizeThemeMode } from '../shared/theme'
 
 /**
  * 系统级配置（原 system.db 中的 system_config 表，改为 <运行目录>/userdata/config.toml 存储；
@@ -17,6 +19,8 @@ import { normalizeDesktopApprovalPolicy } from './desktop-policy'
  * workspacePolicy = "ask"
  * desktopAutomationEnabled = false
  * desktopApprovalPolicy = "ask"
+ * shortcutMessageSearch = "Mod+F"
+ * theme = "system"
  */
 
 /** 设置项取值：与 TOML 原生标量一致 */
@@ -45,7 +49,11 @@ const SETTINGS_SCHEMA: Record<string, SettingValue> = {
   /** 是否允许模型通过桌面子 Agent 查看画面并注入鼠标键盘 */
   desktopAutomationEnabled: false,
   /** 桌面任务首次操作前请求授权，还是直接放行当前任务 */
-  desktopApprovalPolicy: 'ask'
+  desktopApprovalPolicy: 'ask',
+  /** 对话内查找：平台无关的组合键；空串表示用户主动禁用 */
+  shortcutMessageSearch: DEFAULT_MESSAGE_SEARCH_SHORTCUT,
+  /** 外观：system 跟随系统，light 浅色，dark 深色 */
+  theme: 'system'
 }
 
 interface ConfigData {
@@ -136,6 +144,8 @@ export class ConfigStore {
       return undefined
     }
     if ('desktopApprovalPolicy' === key) return normalizeDesktopApprovalPolicy(value)
+    if ('shortcutMessageSearch' === key) return normalizeShortcut(value)
+    if ('theme' === key) return normalizeThemeMode(value)
     const expect = SETTINGS_SCHEMA[key]
     if (typeof expect === 'boolean') {
       if (typeof value === 'boolean') return value

@@ -17,6 +17,7 @@ import restore from './restore.svg?raw'
 import minus from './minus.svg?raw'
 import plus from './plus.svg?raw'
 import more from './more.svg?raw'
+import search from './search.svg?raw'
 
 export default {
   file,
@@ -37,5 +38,6 @@ export default {
   restore,
   minus,
   plus,
-  more
+  more,
+  search
 }

@@ -1,20 +1,17 @@
 server:
   port: 7827
-spring:
-  ai:
-    mcp:
-      server:
-        name: fs-mcp-server
-        version: 1.0.0
-        type: SYNC
-        instructions: "MCP Server 示例"
-        capabilities:
-          tool: true
-          resource: true
-          prompt: true
-          completion: true
+
 fs:
   agent:
+    sandbox:
+      enabled: true
+      controlUrl: http://127.0.0.1:18080
+      # 仅保留本机与公共默认值不同的项；公共配置集中在 application.yml。
+      controlToken: ${FS_SANDBOX_CONTROL_TOKEN:fs-sandbox-dev-token}
+      # k3d 运行在 WSL 内，host.k3d.internal 指向 WSL Docker 网关；
+      # 本地文件服务运行在 Windows IDE 时，需使用 WSL 访问 Windows 宿主的默认网关。
+      fileBaseUrl: http://hostmachine:7812
+      fileFetchBaseUrl: http://127.0.0.1:7812
     # 模型网关认证密钥：大语言模型等节点调用模型网关时使用，整个 agent 服务共用
     token: sk-just-for-knowledge-dev
     image:

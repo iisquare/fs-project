@@ -60,7 +60,12 @@ const fill = computed(() => route.path === page.home)
           <TitleBar v-if="!isMac" />
           <el-scrollbar class="main-content" :class="{ 'main-content--fill': fill }">
             <div class="content-wrapper" :class="{ 'content-wrapper--fill': fill }">
-              <router-view />
+              <!-- 检索页保留组件状态：关键词、已加载结果与分页都不随路由重建 -->
+              <router-view v-slot="{ Component }">
+                <keep-alive include="SearchPage">
+                  <component :is="Component" />
+                </keep-alive>
+              </router-view>
             </div>
           </el-scrollbar>
         </div>

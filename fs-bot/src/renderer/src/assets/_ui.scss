@@ -13,10 +13,21 @@
   --ui-card-radius: 14px;
   --ui-surface: color-mix(in srgb, var(--el-bg-color) 56%, var(--el-bg-color-page));
   --ui-surface-hover: color-mix(in srgb, var(--el-bg-color) 74%, var(--el-bg-color-page));
-  --ui-card-border: color-mix(in srgb, var(--el-border-color) 42%, transparent);
-  --ui-divider: color-mix(in srgb, var(--el-border-color) 34%, transparent);
+  --ui-card-border: color-mix(in srgb, var(--el-border-color) 54%, transparent);
+  --ui-divider: color-mix(in srgb, var(--el-border-color) 42%, transparent);
   --ui-card-shadow: 0 1px 0 rgb(255 255 255 / 32%);
   --ui-card-shadow-hover: 0 4px 16px rgb(0 0 0 / 3%);
+  --ui-dialog-shadow: 0 24px 80px rgb(15 23 42 / 18%), 0 2px 8px rgb(15 23 42 / 6%);
+}
+
+html.dark {
+  --ui-surface: color-mix(in srgb, var(--el-bg-color) 88%, var(--el-bg-color-overlay));
+  --ui-surface-hover: color-mix(in srgb, var(--el-bg-color-overlay) 82%, var(--el-bg-color));
+  --ui-card-border: color-mix(in srgb, var(--el-border-color) 72%, transparent);
+  --ui-divider: color-mix(in srgb, var(--el-border-color) 58%, transparent);
+  --ui-card-shadow: 0 1px 0 rgb(255 255 255 / 4%), 0 10px 28px rgb(0 0 0 / 10%);
+  --ui-card-shadow-hover: 0 1px 0 rgb(255 255 255 / 5%), 0 16px 40px rgb(0 0 0 / 22%);
+  --ui-dialog-shadow: 0 28px 90px rgb(0 0 0 / 50%), 0 2px 12px rgb(0 0 0 / 32%);
 }
 
 .ui-page {
@@ -136,6 +147,30 @@
 
 .ui-page .el-empty {
   padding: 42px 0;
+}
+
+/* 控件显隐与悬停统一使用短时颜色过渡，避免边框、图标和填充色瞬间跳变。 */
+.el-button,
+.el-input__wrapper,
+.el-select__wrapper,
+.el-textarea__inner,
+.el-switch__core,
+.el-checkbox__inner,
+.el-radio-button__inner {
+  transition:
+    color 0.16s ease,
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.el-button svg,
+.el-icon,
+button > svg {
+  transition:
+    color 0.16s ease,
+    fill 0.16s ease,
+    stroke 0.16s ease;
 }
 
 /* 表单校验文案是绝对定位的：统一在每一项下方预留一行错误提示的空间 */

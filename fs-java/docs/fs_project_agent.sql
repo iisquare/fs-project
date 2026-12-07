@@ -597,6 +597,26 @@ CREATE TABLE `fs_agent_skill_version` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 
 --
+-- Table structure for table `fs_agent_skill_shared`
+--
+
+DROP TABLE IF EXISTS `fs_agent_skill_shared`;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `fs_agent_skill_shared` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `skill_id` int NOT NULL DEFAULT '0',
+  `version_id` int NOT NULL DEFAULT '0' COMMENT '安装时固定的技能版本',
+  `installed_time` bigint NOT NULL DEFAULT '0',
+  `installed_uid` int NOT NULL DEFAULT '0',
+  `updated_time` bigint NOT NULL DEFAULT '0',
+  `updated_uid` int NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_skill_shared_skill` (`skill_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+
+--
 -- Table structure for table `fs_agent_tool`
 --
 

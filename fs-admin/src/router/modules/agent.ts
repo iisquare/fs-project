@@ -31,7 +31,7 @@ export const layouts = [{
       component: () => import('@/views/agent/agentic/dialog.vue')
     }, {
       path: '/agent/agentic/statistic',
-      meta: { title: '流程统计', permit: ['agent:agentic:'] },
+    meta: { title: '流程统计', permit: ['agent:agentic:modify'] },
       component: () => import('@/views/agent/agentic/statistic.vue')
     }, {
       path: '/agent/apiKey/list',
@@ -73,6 +73,10 @@ export const layouts = [{
     path: '/agent/plugin/skill',
     meta: { title: '技能管理', permit: ['agent:skill:'] },
     component: () => import('@/views/agent/plugin/skill.vue')
+  }, {
+    path: '/agent/plugin/skillShared',
+    meta: { title: '共享技能', fit: true, permit: ['agent:skill:'] },
+    component: () => import('@/views/agent/plugin/skillShared.vue')
   }, {
     path: '/agent/plugin/skillVersion',
     meta: { title: '版本管理', permit: ['agent:skill:'] },

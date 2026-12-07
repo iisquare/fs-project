@@ -23,6 +23,7 @@ import icon from '../../resources/icon.png?asset'
 import { DatabaseManager } from './database/manager'
 import { UserSchemaTooNewError } from './database/migrations'
 import { ConfigStore } from './config'
+import { getThemeStatus, initTheme, setThemeMode, windowBackgroundColor } from './theme'
 import { normalizeDesktopApprovalPolicy } from './desktop-policy'
 import { SkillManager } from './skills'
 import { exportProject, importProject } from './projects'
@@ -78,6 +79,7 @@ import type {
   ConfigLoginHistoryRequest,
   WorkspaceReadRequest,
   WorkspaceOpenRequest,
+  WorkspaceCopyImageRequest,
   WorkspaceWriteRequest,
   WorkspaceRenameRequest,
   WorkspaceProjectRequest,
@@ -155,11 +157,10 @@ function openSafeExternalUrl(raw: string): void {
 let mainWindow: BrowserWindow | null = null
 const agentWindows = new Map<string, BrowserWindow>()
 const messageWindows = new Map<string, { window: BrowserWindow; payload: MessagePreviewPayload }>()
+let replyAttentionActive = false
 
 const LOGIN_WINDOW_SIZE = { width: 450, height: 600 }
 const MAIN_WINDOW_SIZE = { width: 900, height: 670 }
-/** 与 Element Plus 页面底色一致：窗口先完成原生缩放时，用同色填充尚未提交的渲染区域 */
-const WINDOW_BACKGROUND_COLOR = '#f2f3f5'
 let mainWindowMode: 'login' | 'main' = 'login'
 const agentSnapshots = new Map<string, unknown>()
 let quitHandshakeStarted = false
@@ -586,7 +587,7 @@ function openMessageWindow(request: MessagePreviewRequest): MessagePreviewPayloa
     show: false,
     autoHideMenuBar: true,
     title,
-    backgroundColor: '#f2f3f5',
+    backgroundColor: windowBackgroundColor(),
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -654,7 +655,7 @@ function openAgentWindow(sessionId: string): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     title: '子 Agent 执行详情',
-    backgroundColor: '#f5f7fa',
+    backgroundColor: windowBackgroundColor(),
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -699,7 +700,7 @@ function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: LOGIN_WINDOW_SIZE.width,
     height: LOGIN_WINDOW_SIZE.height,
-    backgroundColor: WINDOW_BACKGROUND_COLOR,
+    backgroundColor: windowBackgroundColor(),
     show: false,
     resizable: false,
     frame: false,
@@ -716,6 +717,8 @@ function createWindow(): void {
   mainWindow.on('ready-to-show', () => {
     mainWindow!.show()
   })
+
+  mainWindow.on('focus', clearReplyAttention)
 
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('window:maximize-change', true)
@@ -760,10 +763,33 @@ function createWindow(): void {
   mainWindow.on('closed', () => {
     closeAgentWindows()
     closeMessageWindows()
+    clearReplyAttention()
     mainWindow = null
     // 窗口关闭即视为客户端停止：不在后台继续跑定时任务
     schedule.stop()
   })
+}
+
+/**
+ * 回复在后台完成时请求系统注意主窗口。
+ * Windows 会持续闪动任务栏按钮，macOS 会让 Dock 图标跳动；
+ * Linux 的任务栏支持 LauncherEntry 时显示一个角标。提示不抢焦点，用户点击任务栏即可查看。
+ */
+function showReplyAttention(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFocused()) return
+  if (!replyAttentionActive) {
+    replyAttentionActive = true
+    mainWindow.flashFrame(true)
+    if ('linux' === process.platform) app.setBadgeCount(1)
+  }
+}
+
+/** 主窗口重新获得焦点，或应用退出时撤掉任务栏提示。 */
+function clearReplyAttention(): void {
+  if (!replyAttentionActive) return
+  replyAttentionActive = false
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(false)
+  if ('linux' === process.platform) app.setBadgeCount(0)
 }
 
 ipcMain.handle('window:set-login-size', () => {
@@ -788,6 +814,12 @@ ipcMain.handle('window:maximize', () => {
 
 ipcMain.handle('window:close', () => {
   mainWindow?.close()
+})
+
+ipcMain.on('window:reply-completed', (event, request: { conversationId?: unknown }) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return
+  if (!String(request?.conversationId ?? '').trim()) return
+  showReplyAttention()
 })
 
 /** 强制升级弹窗的「退出应用」：跨平台退出整个进程，而不是只关闭窗口 */
@@ -867,7 +899,7 @@ function resizeMainWindow(size: { width: number; height: number }, resizable: bo
   if (mainWindow.isMaximized()) mainWindow.unmaximize()
   // 原生窗口会先放大，WebContents 的下一帧可能稍晚才覆盖新增区域。
   // 两者统一用页面底色，避免用户看到黑底或其他旧背景闪一下。
-  mainWindow.setBackgroundColor(WINDOW_BACKGROUND_COLOR)
+  mainWindow.setBackgroundColor(windowBackgroundColor())
   mainWindow.setSize(size.width, size.height)
   mainWindow.center()
   mainWindow.setResizable(resizable)
@@ -972,6 +1004,8 @@ app.whenReady().then(async () => {
   // Database initialization
   const config = ConfigStore.getInstance()
   config.init(runtimeDir)
+  // 先应用持久化主题，再创建窗口；原生窗口首帧和页面 prefers-color-scheme 使用同一取值
+  initTheme()
   // 更新状态跨版本保留：新版本启动并完成界面健康确认后才算安装成功
   initUpdateState(runtimeDir)
   // 技能目录初始化：技能包解压到这里，页面按目录名展示已安装技能
@@ -1139,6 +1173,14 @@ app.whenReady().then(async () => {
     return config.getSettings()
   })
 
+  ipcMain.handle('theme:get', () => {
+    return getThemeStatus()
+  })
+
+  ipcMain.handle('theme:set', (_event, request: { mode?: unknown }) => {
+    return setThemeMode(request?.mode)
+  })
+
   /** 版本信息：客户端安装版本与当前用户库的 schema 版本，供系统设置页展示 */
   ipcMain.handle('app:versions', () => {
     return {
@@ -1183,6 +1225,10 @@ app.whenReady().then(async () => {
         '开机启动由系统登录项管理，请使用系统设置页的开关',
         'Auto-start is managed by the system login-item settings; use the system settings page'
       )
+    }
+    if ('theme' === request.key) {
+      setThemeMode(request.value)
+      return { success: true }
     }
     config.updateSetting(request.key, request.value)
     return { success: true }
@@ -1639,6 +1685,14 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('workspace:reveal', (_event, request: WorkspaceOpenRequest) => {
     return workspace.reveal(request.projectId, request.path)
+  })
+
+  ipcMain.handle('workspace:copy-file', (_event, request: WorkspaceOpenRequest) => {
+    return workspace.copyFile(request.projectId, request.path)
+  })
+
+  ipcMain.handle('workspace:copy-image', (_event, request: WorkspaceCopyImageRequest) => {
+    return workspace.copyImage(request.projectId, request.path, request.url)
   })
 
   /**

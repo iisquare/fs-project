@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { page, projectCreateRoute } from '@renderer/router/config'
+import { historySearchSource, page, projectCreateRoute } from '@renderer/router/config'
 import { useProjectStore } from '@renderer/stores/project'
 import { useConversationStore, type QueuedSend } from '@renderer/stores/conversation'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -21,13 +21,16 @@ import ChatDisplaySettings from '@renderer/components/Chat/ChatDisplaySettings.v
 import ChatDisplayMenu from '@renderer/components/Chat/ChatDisplayMenu.vue'
 import ChatMessage from '@renderer/components/Chat/ChatMessage.vue'
 import ChatElevator from '@renderer/components/Chat/ChatElevator.vue'
+import ConversationSearch from '@renderer/components/Chat/ConversationSearch.vue'
 import ApprovalBanner from '@renderer/components/Chat/ApprovalBanner.vue'
 import ConversationFiles from '@renderer/components/Chat/ConversationFiles.vue'
+import LayoutIcon from '@renderer/components/Layout/LayoutIcon.vue'
 import type { ContextInfo } from '@renderer/components/Chat/ContextRing.vue'
 import ChatComposer, {
   type ComposerCommand,
   type MentionCandidate
 } from '@renderer/components/Chat/ChatComposer.vue'
+import { matchesShortcut, shortcutLabel } from '../../../../shared/shortcuts'
 
 /**
  * 对话页：会话按项目创建，消息用项目选定的模型直接对话，历史存在本地。
@@ -41,6 +44,7 @@ import ChatComposer, {
  */
 
 const router = useRouter()
+const route = useRoute()
 const projectStore = useProjectStore()
 const conversationStore = useConversationStore()
 const settingsStore = useSettingsStore()
@@ -50,6 +54,49 @@ const userStore = useUserStore()
 const chatStore = useChatStore()
 const agentStore = useAgentStore()
 const chatView = useChatViewStore()
+const platform = window.electron.process.platform
+
+/** 从对话检索打开时保留来源与检索上下文，对话头部据此提供返回入口。 */
+const openedFromSearch = computed(() => historySearchSource === route.query.from)
+
+function backToSearch(): void {
+  const query: Record<string, string> = {}
+  const focus = conversationStore.currentId || route.query.focus
+  if ('string' === typeof focus && focus) query.focus = focus
+  void router.push({ path: page.search, query })
+}
+
+interface ConversationSearchHandle {
+  focus: (selectAll?: boolean) => void
+}
+
+const messageSearchRef = ref<ConversationSearchHandle | null>(null)
+const messageSearchOpen = ref(false)
+const messageSearchTargetId = ref('')
+
+/** 当前对话没有内容时退回会话检索页；有内容时在消息区内就地查找。 */
+function openMessageSearch(selectAll = false): void {
+  if (!conversation.value) {
+    void router.push(page.search)
+    return
+  }
+  messageSearchOpen.value = true
+  void nextTick(() => messageSearchRef.value?.focus(selectAll))
+}
+
+function closeMessageSearch(): void {
+  messageSearchOpen.value = false
+  messageSearchTargetId.value = ''
+}
+
+/** Ctrl / Cmd + F：从对话任意位置唤起查找，不交给 Chromium 自带的页面查找。 */
+function onGlobalKeydown(event: KeyboardEvent): void {
+  if (event.repeat || event.isComposing) return
+  if (!matchesShortcut(event, settingsStore.messageSearchShortcut, platform)) return
+  event.preventDefault()
+  event.stopPropagation()
+  openMessageSearch(true)
+}
 
 const draft = ref('')
 const mentions = ref<ChatMention[]>([])
@@ -291,6 +338,7 @@ function rememberDraft(id?: string): void {
 watch(
   () => conversationStore.currentId,
   async (id, previousId) => {
+    closeMessageSearch()
     // 切走前先把原会话没发出的文字与 @ 引用收好，切回来时原样放回输入框
     rememberDraft(previousId)
     const restored = id
@@ -444,10 +492,12 @@ function resetDragging(): void {
 
 onMounted(() => {
   window.addEventListener('dragend', resetDragging)
+  window.addEventListener('keydown', onGlobalKeydown, true)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('dragend', resetDragging)
+  window.removeEventListener('keydown', onGlobalKeydown, true)
   // 离开对话页也要留住正在输入的内容，回到这段会话时继续写
   rememberDraft(conversationStore.currentId)
 })
@@ -797,6 +847,16 @@ async function uploadFiles(): Promise<void> {
         <el-splitter-panel :min="CHAT_PANEL_MIN">
           <div class="conversation-primary">
             <header class="conversation-header">
+              <el-button
+                v-if="openedFromSearch"
+                text
+                class="conversation-back"
+                title="返回对话检索"
+                @click="backToSearch"
+              >
+                <LayoutIcon name="chat.back" aria-hidden="true" />
+                <span>返回检索</span>
+              </el-button>
               <el-avatar class="header-avatar" :size="26" :src="project?.icon">{{
                 (project?.name || '未选择项目').charAt(0)
               }}</el-avatar>
@@ -821,11 +881,17 @@ async function uploadFiles(): Promise<void> {
               <span class="conversation-view-menu">
                 <ChatDisplayMenu
                   placement="bottom-end"
+                  :width="300"
                   label="气泡菜单"
                   trigger-label="更多"
                   show-reset
+                  show-search
+                  :search-shortcut-label="
+                    shortcutLabel(settingsStore.messageSearchShortcut, platform)
+                  "
                   reset-label="恢复默认显示与换行设置"
                   @reset="resetChatDisplay"
+                  @search="openMessageSearch()"
                 >
                   <template #trigger="{ visible, label }">
                     <button
@@ -850,13 +916,25 @@ async function uploadFiles(): Promise<void> {
                       :zoom="chatView.zoom"
                       :font-size="chatView.fontSize"
                       :line-height="chatView.lineHeight"
+                      :limit-max-width="chatView.limitMaxWidth"
+                      :max-width="chatView.maxWidth"
                       @zoom-step="stepChatZoom"
                       @font-size-step="stepChatFontSize"
                       @line-height-step="stepChatLineHeight"
+                      @limit-max-width-change="chatView.setLimitMaxWidth"
+                      @max-width-change="chatView.setMaxWidth"
                     />
                   </template>
                 </ChatDisplayMenu>
               </span>
+              <ConversationSearch
+                ref="messageSearchRef"
+                :open="messageSearchOpen"
+                :target="listRef"
+                :conversation-id="conversation.id"
+                @close="closeMessageSearch"
+                @target-message="messageSearchTargetId = $event ?? ''"
+              />
             </header>
 
             <!--
@@ -865,6 +943,9 @@ async function uploadFiles(): Promise<void> {
           -->
             <div
               class="conversation-column"
+              :style="{
+                '--chat-max-width': chatView.limitMaxWidth ? `${chatView.maxWidth}px` : 'none'
+              }"
               @wheel="zoomBubbleByWheel"
               @dragenter="onDragEnter"
               @dragover="onDragOver"
@@ -907,6 +988,7 @@ async function uploadFiles(): Promise<void> {
                         !!String(message.content ?? '').trim()
                       "
                       :regenerable="!running && 'assistant' === message.role && !!message.parentId"
+                      :search-target="messageSearchTargetId === message.id"
                       @switch="(step: number) => switchBranch(message, step)"
                       @edit="(content: string) => editMessage(message, content)"
                       @regenerate="regenerateMessage(message)"
@@ -1127,10 +1209,10 @@ async function uploadFiles(): Promise<void> {
  * 气泡左右边缘因此与输入框对齐），尺寸用固定像素，窗口不够宽时由内容区横向滚动。
  * 左右内边距 16px，与输入框的下边距、会话头部的左右内边距一致：四边同宽，
  * 气泡贴到头尾；右侧那 16px 里再分给滚动条与电梯导航（见 ChatElevator）。
+ * 最大宽度由显示设置控制，关闭限制时两列铺满对话区的可用宽度。
  * 最小宽度取 320px：默认窗口（900px）下左侧栏与右侧文件区都展开时，内容列刚好放得下。
  */
 $chat-min: 320px; /* 内容列最小宽度：窗口太窄时由内容区横向滚动兜底 */
-$chat-max: 768px; /* 内容列最大宽度：气泡与输入框共用 */
 
 .home-page {
   height: 100%;
@@ -1369,6 +1451,7 @@ $chat-max: 768px; /* 内容列最大宽度：气泡与输入框共用 */
 }
 
 .conversation-header {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
@@ -1382,6 +1465,30 @@ $chat-max: 768px; /* 内容列最大宽度：气泡与输入框共用 */
     font-size: 13px;
     color: var(--el-color-primary);
     background: var(--el-color-primary-light-9);
+  }
+
+  .conversation-back {
+    flex: none;
+    height: 28px;
+    padding: 0 8px 0 6px;
+    border-radius: 6px;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+
+    :deep(.el-icon) {
+      width: 14px;
+      height: 14px;
+
+      svg {
+        width: 100%;
+        height: 100%;
+      }
+    }
+
+    &:hover {
+      color: var(--el-color-primary);
+      background: var(--el-fill-color-light);
+    }
   }
 
   .conv-project {
@@ -1474,7 +1581,7 @@ $chat-max: 768px; /* 内容列最大宽度：气泡与输入框共用 */
 .message-column {
   width: 100%;
   min-width: $chat-min;
-  max-width: $chat-max;
+  max-width: var(--chat-max-width, 768px);
   margin: 0 auto;
 
   .message + .message {
@@ -1553,7 +1660,7 @@ $chat-max: 768px; /* 内容列最大宽度：气泡与输入框共用 */
 .composer-column {
   width: 100%;
   min-width: $chat-min;
-  max-width: $chat-max;
+  max-width: var(--chat-max-width, 768px);
   margin: 0 auto;
 }
 

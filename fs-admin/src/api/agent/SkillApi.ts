@@ -16,4 +16,16 @@ export default {
   save (param: any, tips = {}) {
     return base.post('/skill/save', param, tips)
   },
+  sharedList (tips = {}) {
+    return base.post('/skillShared/list', {}, tips)
+  },
+  sharedInstall (skillId: any, versionId: any = null, tips = {}) {
+    return base.post('/skillShared/install', { skillId, versionId }, tips)
+  },
+  sharedVersions (skillId: any, tips = {}) {
+    return base.post('/skillShared/versions', { skillId }, tips)
+  },
+  sharedRemove (ids: any, tips = {}) {
+    return base.post('/skillShared/remove', { ids }, tips)
+  },
 }

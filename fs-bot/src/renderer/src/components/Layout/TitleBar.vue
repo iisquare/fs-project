@@ -254,7 +254,7 @@ async function togglePin(): Promise<void> {
 .mac-controls-divider {
   width: 1px;
   height: 14px;
-  background: rgba(0, 0, 0, 0.12);
+  background: var(--el-border-color);
   /* 不额外加左右边距：与红绿灯、图钉各留一个 gap（8px）就够，再加 4px 会把图钉推远 */
   margin: 0;
 }

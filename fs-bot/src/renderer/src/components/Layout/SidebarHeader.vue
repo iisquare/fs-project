@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { page, projectCreateRoute } from '@renderer/router/config'
 import { useProjectStore } from '@renderer/stores/project'
 import { useConversationStore } from '@renderer/stores/conversation'
@@ -7,6 +7,7 @@ import LayoutIcon from './LayoutIcon.vue'
 import BrandLogo from '@renderer/components/Brand/BrandLogo.vue'
 
 const router = useRouter()
+const route = useRoute()
 const projectStore = useProjectStore()
 const conversationStore = useConversationStore()
 
@@ -31,6 +32,15 @@ function newChat(): void {
   conversationStore.deselect()
   router.push(page.home)
 }
+
+/**
+ * 对话检索入口：已经在该页时保持原样；其它情况下打开由 KeepAlive 保留的检索页，
+ * 关键词、已加载结果与分页都由页面组件自己续接。
+ */
+function openSearch(): void {
+  if (route.path === page.search) return
+  void router.push(page.search)
+}
 </script>
 
 <template>
@@ -41,7 +51,17 @@ function newChat(): void {
         <span class="header-name">fs-bot</span>
       </div>
       <div class="header-actions">
-        <el-button text size="small" @click="router.push(page.search)"> 🔍 </el-button>
+        <el-button
+          text
+          size="small"
+          class="search-entry-button"
+          :class="{ 'is-active': route.path === page.search }"
+          title="对话检索"
+          aria-label="打开对话检索"
+          @click="openSearch"
+        >
+          <LayoutIcon name="chat.search" class="search-entry-icon" />
+        </el-button>
       </div>
     </div>
     <div class="header-new-chat">
@@ -100,6 +120,32 @@ function newChat(): void {
 .header-actions {
   display: flex;
   gap: 4px;
+}
+
+.search-entry-button.el-button {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--el-text-color-secondary);
+
+  &:hover,
+  &:focus-visible {
+    color: var(--el-color-primary);
+    background: var(--el-fill-color-light);
+  }
+
+  &.is-active {
+    color: var(--el-color-primary);
+    background: var(--el-color-primary-light-9);
+  }
+}
+
+.search-entry-icon {
+  width: 18px;
+  height: 18px;
 }
 
 .header-new-chat {

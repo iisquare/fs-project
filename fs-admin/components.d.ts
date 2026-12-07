@@ -155,6 +155,8 @@ declare module 'vue' {
     TableRadio: typeof import('./src/components/Table/TableRadio.vue')['default']
     TableSort: typeof import('./src/components/Table/TableSort.vue')['default']
     TipText: typeof import('./src/components/Layout/TipText.vue')['default']
+    WorkspaceFilePreview: typeof import('./src/components/Agentic/WorkspaceFilePreview.vue')['default']
+    WorkspaceFiles: typeof import('./src/components/Agentic/WorkspaceFiles.vue')['default']
   }
   export interface ComponentCustomProperties {
     vLoading: typeof import('element-plus/es')['ElLoadingDirective']

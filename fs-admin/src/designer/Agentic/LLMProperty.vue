@@ -138,6 +138,7 @@ const handleMethodSelect = (params: any) => {
 
 // 收起时的标题：工具名（+ 方法名），未选择时给出提示
 const toolTitle = (item: any) => {
+  if ('sandbox' === item?.kind) return '沙箱命令 · 用户工作空间'
   if ('knowledge' === item?.kind) return `知识库 · ${item.knowledgeName || item.knowledgeId || '未选择'}`
   if ('theme' === item?.kind) return `数据主题 · ${item.themeName || item.themeId || '未选择'}`
   if ('ontology' === item?.kind) return `知识图谱 · ${item.ontologyName || item.ontologyId || '未选择'}`
@@ -274,9 +275,24 @@ const syncToolArgs = () => {
   ;(model.value?.data?.tools ?? []).forEach((item: any) => syncArgs(item))
 }
 
+/** 沙箱工具从可重复业务工具项收敛为节点级唯一开关。 */
+const syncCapabilities = () => {
+  const data = model.value?.data
+  if (!data) return
+  if (!Array.isArray(data.tools)) data.tools = []
+  const sandboxItems = data.tools.filter((item: any) => 'sandbox' === item?.kind)
+  const legacySandbox = sandboxItems[0]
+  if (undefined === data.sandboxEnabled) data.sandboxEnabled = !!legacySandbox
+  if (!data.sandboxName) data.sandboxName = legacySandbox?.name || 'sandbox_exec'
+  if (sandboxItems.length) {
+    data.tools = data.tools.filter((item: any) => 'sandbox' !== item?.kind && 'skill' !== item?.kind)
+  }
+}
+
 // 切换节点时同样要兜底（属性面板实例会在同类节点之间复用）
 watch(model, (value: any) => {
   if (!value?.data) return
+  syncCapabilities()
   syncToolArgs()
 }, { immediate: true })
 
@@ -342,6 +358,33 @@ const handleToolMethodChange = (item: any, value: any, row: any = null) => {
             <CapabilityEnhanceField v-model="model.data.systemPrompt" />
           </template>
         </ModelParamsField>
+        <SectionSlice title="沙箱与共享技能">
+          <div class="capability-field">
+            <div class="capability-switch">
+              <span class="capability-title">启用沙箱命令</span>
+              <el-switch v-model="model.data.sandboxEnabled" />
+            </div>
+            <el-input
+              v-model="model.data.sandboxName"
+              placeholder="命令工具函数名，如 sandbox_exec" />
+            <tip-text>
+              沙箱命令是节点级唯一工具。关闭开关时保留函数名配置，但不下发给模型。
+            </tip-text>
+          </div>
+          <div class="capability-field">
+            <div class="capability-switch">
+              <span class="capability-title">启用共享技能</span>
+              <el-switch v-model="model.data.skillEnabled" />
+            </div>
+            <el-input
+              v-model="model.data.skillName"
+              placeholder="技能工具函数名，如 shared_skill" />
+            <tip-text>
+              开启后向模型提供独立的共享技能工具，可按当前用户角色列出、读取和调用最新版本；
+              读取说明和执行技能入口不再依赖 sandbox_exec。
+            </tip-text>
+          </div>
+        </SectionSlice>
         <VariableField
           v-model="model.data.prompt"
           title="用户输入"
@@ -369,6 +412,13 @@ const handleToolMethodChange = (item: any, value: any, row: any = null) => {
                     placeholder="输入名称检索知识库"
                     @change="(value: any, row: any) => handleBuiltinSelect(item, 'knowledge', value, row)" />
                   <el-input v-model="item.name" placeholder="函数名称，如 knowledge_search_1" />
+                </template>
+                <template v-else-if="'sandbox' === item.kind">
+                  <tip-text>
+                    在用户唯一沙箱实例的 /workspace 中执行命令。工作目录由该用户的全部对话共享，
+                    命令超时、进程树终止和输出截断由沙箱实例统一控制。
+                  </tip-text>
+                  <el-input v-model="item.name" placeholder="函数名称，如 sandbox_exec" />
                 </template>
                 <!-- 编排工具：模型给出 query，作为开始节点入参调用另一个编排应用 -->
                 <template v-else-if="'agentic' === item.kind">
@@ -604,4 +654,35 @@ const handleToolMethodChange = (item: any, value: any, row: any = null) => {
     }
   }
 }
+
+.capability-field {
+  width: 100%;
+  margin-bottom: 10px;
+
+  .capability-switch {
+    display: flex;
+    width: 100%;
+    min-height: 32px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .capability-title {
+    min-width: 0;
+    flex: 1;
+    color: var(--el-text-color-primary);
+    font-size: 13px;
+  }
+
+  .capability-switch :deep(.el-switch) {
+    flex: none;
+    margin-left: auto;
+  }
+
+  .el-input {
+    margin-top: 6px;
+  }
+}
+
 </style>

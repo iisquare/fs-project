@@ -6,6 +6,7 @@ import type {
   MessagePreviewRequest,
   MessagePrintRequest
 } from '../shared/message-export'
+import type { ThemeMode, ThemeStatus } from '../shared/theme'
 
 /** 沙箱 preload 只暴露渲染层真正需要的只读环境信息。 */
 const electronAPI = Object.freeze({
@@ -33,6 +34,9 @@ const ipc = {
   minimize: () => ipcRenderer.invoke('window:minimize'),
   maximize: () => ipcRenderer.invoke('window:maximize'),
   close: () => ipcRenderer.invoke('window:close'),
+  /** 一轮回复已落库且没有后续队列：窗口在后台时由主进程提示任务栏 */
+  notifyReplyCompleted: (conversationId: string) =>
+    ipcRenderer.send('window:reply-completed', { conversationId }),
   quit: () => ipcRenderer.invoke('app:quit'),
   quitReady: () => ipcRenderer.invoke('app:quit-ready'),
   onPrepareQuit: (callback: () => void) => {
@@ -149,6 +153,15 @@ const ipc = {
     removeLoginHistory: (serial: string) =>
       ipcRenderer.invoke('config:login-history:remove', { serial })
   },
+  theme: {
+    get: () => ipcRenderer.invoke('theme:get') as Promise<ThemeStatus>,
+    set: (mode: ThemeMode) => ipcRenderer.invoke('theme:set', { mode }) as Promise<ThemeStatus>,
+    onChange: (callback: (status: ThemeStatus) => void) => {
+      const listener = (_: unknown, status: ThemeStatus): void => callback(status)
+      ipcRenderer.on('theme:changed', listener)
+      return () => ipcRenderer.removeListener('theme:changed', listener)
+    }
+  },
   // 定时调度：主进程只挂一个定时器，渲染进程只同步任务快照并接收到点通知
   schedule: {
     sync: (tasks: Array<{ id: string; cron: string; enabled: boolean }>) =>
@@ -183,6 +196,15 @@ const ipc = {
       ipcRenderer.invoke('workspace:open', { projectId, path, force }),
     reveal: (projectId: string, path: string) =>
       ipcRenderer.invoke('workspace:reveal', { projectId, path }),
+    // 复制文件本体 / 图片内容到系统剪贴板（不是复制路径）
+    copyFile: (projectId: string, path: string) =>
+      ipcRenderer.invoke('workspace:copy-file', { projectId, path }),
+    copyImage: (projectId: string, source: { path?: string; url?: string }) =>
+      ipcRenderer.invoke('workspace:copy-image', {
+        projectId,
+        path: source?.path ?? '',
+        url: source?.url ?? ''
+      }),
     /**
      * 把工作区里的文件 / 文件夹拖出窗口（拖到资源管理器、聊天窗口、编辑器……）：
      * 浏览器那套拖放给不出本机路径，原生拖放得请主进程用 webContents.startDrag 发起

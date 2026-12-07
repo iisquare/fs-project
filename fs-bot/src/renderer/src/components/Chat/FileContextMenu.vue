@@ -11,7 +11,7 @@ import type { FileContextMenuHandle, FileContextTarget } from '@renderer/core/Fi
 import FileActionUtil from '@renderer/utils/FileActionUtil'
 import LayoutIcon from '@renderer/components/Layout/LayoutIcon.vue'
 
-type FileContextAction = 'open' | 'reveal' | 'copy-path' | 'copy-name'
+type FileContextAction = 'open' | 'reveal' | 'copy-path' | 'copy-name' | 'copy-file' | 'copy-image'
 
 interface FileContextMenuState {
   visible: boolean
@@ -30,8 +30,20 @@ const state = ref<FileContextMenuState>({
   target: null
 })
 
+const imageTarget = computed(() => {
+  const target = state.value.target
+  if (!target) return false
+  if (target.image) return true
+  if ('local' === target.kind) {
+    return /\.(?:avif|bmp|gif|jpe?g|png|webp)$/i.test(target.path)
+  }
+  const source = `${target.name} ${target.url.split(/[?#]/, 1)[0]}`
+  return /\.(?:avif|bmp|gif|jpe?g|png|webp)(?:\s|$)/i.test(source)
+})
+
 const headerIcon = computed(() => {
   const target = state.value.target
+  if (imageTarget.value) return 'chat.file'
   if ('remote' === target?.kind) return 'chat.link'
   return target?.dir ? 'chat.folder' : 'chat.file'
 })
@@ -46,8 +58,8 @@ const copyIcon = computed(() => ('remote' === state.value.target?.kind ? 'chat.l
 
 const kindLabel = computed(() => {
   const target = state.value.target
+  if (imageTarget.value) return '图片'
   if ('remote' === target?.kind) return '外部链接'
-  if (target?.image) return '图片'
   if (target?.dir === true) return '文件夹'
   if (target?.dir === false) return '文件'
   return '本机路径'
@@ -140,7 +152,7 @@ function open(event: MouseEvent, target: FileContextTarget, projectId = ''): voi
   close()
   const gap = 8
   const width = 224
-  const height = 'remote' === target.kind ? 190 : 224
+  const height = 'remote' === target.kind ? 226 : 276
   state.value = {
     visible: true,
     x: Math.max(gap, Math.min(event.clientX, window.innerWidth - width - gap)),
@@ -176,6 +188,8 @@ function run(action: FileContextAction): void {
   if ('remote' === target.kind) {
     if ('open' === action) {
       window.open(target.url, '_blank', 'noopener,noreferrer')
+    } else if ('copy-image' === action) {
+      void FileActionUtil.copyImage(projectId, { url: target.url })
     } else if ('copy-path' === action) {
       void copyText(target.url, '链接')
     } else if ('copy-name' === action) {
@@ -187,6 +201,10 @@ function run(action: FileContextAction): void {
     void FileActionUtil.open(projectId, target.path)
   } else if ('reveal' === action) {
     void FileActionUtil.reveal(projectId, target.path)
+  } else if ('copy-file' === action) {
+    void FileActionUtil.copyFile(projectId, target.path, target.dir ? '文件夹' : '文件')
+  } else if ('copy-image' === action) {
+    void FileActionUtil.copyImage(projectId, { path: target.path })
   } else if ('copy-path' === action) {
     void copyText(target.path, target.dir === true ? '文件夹路径' : '路径')
   } else if ('copy-name' === action) {
@@ -206,7 +224,7 @@ defineExpose<FileContextMenuHandle>({ open, close })
       ref="menuRef"
       class="file-context-menu"
       role="menu"
-      :aria-label="`${state.target.name} ${'local' === state.target.kind && state.target.image ? '图片' : '文件'}操作`"
+      :aria-label="`${state.target.name} ${imageTarget ? '图片' : '文件'}操作`"
       :style="{ left: `${state.x}px`, top: `${state.y}px` }"
       @contextmenu.prevent
     >
@@ -235,6 +253,26 @@ defineExpose<FileContextMenuHandle>({ open, close })
         <span>{{ revealLabel }}</span>
       </button>
       <div class="file-context-divider" role="separator" />
+      <button
+        v-if="imageTarget"
+        type="button"
+        role="menuitem"
+        class="file-context-item"
+        @click="run('copy-image')"
+      >
+        <LayoutIcon class="context-file-icon" name="chat.copy" />
+        <span>复制图片</span>
+      </button>
+      <button
+        v-if="'local' === state.target.kind"
+        type="button"
+        role="menuitem"
+        class="file-context-item"
+        @click="run('copy-file')"
+      >
+        <LayoutIcon class="context-file-icon" name="chat.copy" />
+        <span>{{ state.target.dir ? '复制文件夹' : '复制文件' }}</span>
+      </button>
       <button type="button" role="menuitem" class="file-context-item" @click="run('copy-name')">
         <LayoutIcon class="context-file-icon" name="chat.label" />
         <span>复制名称</span>

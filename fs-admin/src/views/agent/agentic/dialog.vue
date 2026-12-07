@@ -2,16 +2,18 @@
 /**
  * 流程对话 - 面向最终用户：选择已发布且授权给自己的流程进行多轮对话。
  * 左侧是本人的对话历史（支持标题筛选，可新建会话），右侧是对话框；
- * 每轮回复下面可展开「执行过程」，只展示节点与工具方法名及状态，用于定位追踪；
- * 详细的入参、返回结果与完整节点输出在「运行日志」页查看。
+ * 每轮回复下面可展开「执行过程」，展示节点、每轮模型中间输出与工具调用；
+ * 工具调用行先给参数摘要，展开后可看完整参数与返回结果，排查时无需再跳运行日志。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
-import { MagicStick, Delete, Paperclip, Plus, Promotion, Search, Switch, Clock } from '@element-plus/icons-vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { MagicStick, Delete, Paperclip, Plus, Promotion, Search, Switch, Clock, FolderOpened, Refresh } from '@element-plus/icons-vue'
 import AgenticApi from '@/api/agent/AgenticApi'
+import SandboxApi from '@/api/agent/SandboxApi'
 import streams from '@/api/agent/streams'
 import ChatElevator from '@/components/Chat/ChatElevator.vue'
 import ChatMessage from '@/components/Chat/ChatMessage.vue'
+import WorkspaceFiles from '@/components/Agentic/WorkspaceFiles.vue'
 import useAgenticStream from '@/composables/useAgenticStream'
 import useChatFeedback from '@/composables/useChatFeedback'
 import useChatBranch from '@/composables/useChatBranch'
@@ -21,9 +23,11 @@ import ApiUtil from '@/utils/ApiUtil'
 import DateUtil from '@/utils/DateUtil'
 import TableUtil from '@/utils/TableUtil'
 import { useUserStore } from '@/stores/user'
+import { useSandboxStore } from '@/stores/sandbox'
 import { useRoute, useRouter } from 'vue-router'
 
 const user = useUserStore()
+const sandbox = useSandboxStore()
 const route = useRoute()
 const router = useRouter()
 /** 可对话的流程：已发布、状态启用，且授权角色命中当前用户 */
@@ -38,6 +42,19 @@ const chatsLoading = ref(false)
 const chatId = ref(0)
 /** 消息区滚动：贴底才跟随新内容，向上翻阅历史时不被拉回（见 composables/useChatScroll） */
 const { bodyRef: chatRef, handleScroll, scrollBottom } = useChatScroll()
+const chatScrollbarRef = ref<any>(null)
+watch(
+  chatScrollbarRef,
+  (instance) => {
+    const wrap = instance?.wrapRef
+    const element = wrap instanceof HTMLElement ? wrap : wrap?.value
+    if (element instanceof HTMLElement) {
+      chatRef.value = element as HTMLDivElement
+      nextTick(() => handleScroll())
+    }
+  },
+  { flush: 'post' }
+)
 const info: any = ref({})
 const infoLoading = ref(false)
 /**
@@ -92,14 +109,15 @@ watch(keyword, () => {
 })
 
 /** 打开历史会话：编排标识取自该会话的运行记录，右侧继续沿用同一会话 */
-const handleOpen = (item: any) => {
+const handleOpen = (item: any): Promise<void> => {
+  closeMentionMenu()
   chatId.value = item.id
   // 选中的会话写进路由，刷新后仍停在这一条历史记录上
   syncRouteChat(item.id)
   // 打开历史会话时清掉输入区的临时附件，避免带到另一条会话的新一轮
   clearComposerFiles()
   infoLoading.value = true
-  AgenticApi.chatInfo(item.id, { warning: false }).then((result: any) => {
+  return AgenticApi.chatInfo(item.id, { warning: false }).then((result: any) => {
     info.value = ApiUtil.data(result) ?? {}
     // 装载消息树：leafId 是会话当前分支尾，缺失时取最后一条消息
     branch.setMessages(info.value?.messages, info.value?.leafId)
@@ -113,12 +131,45 @@ const handleOpen = (item: any) => {
 
 /** 新建会话：保留当前选择的流程，发送第一条消息时创建会话 */
 const handleNew = () => {
+  closeMentionMenu()
   chatId.value = 0
   syncRouteChat(0)
   info.value = {}
   branch.reset()
   message.value = ''
   clearComposerFiles()
+}
+
+/** 强制重建当前用户 runtime，确保共享技能按最新角色和版本重新挂载。 */
+const restartSandbox = async (): Promise<void> => {
+  if (!sandbox.enabled) return
+  if (sending.value || stopping.value || restartingSandbox.value) {
+    ElMessage.warning('请等待当前对话结束或停止后再重启沙箱')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      '重启会中断当前个人沙箱，并按你当前的共享技能权限重新挂载 /skills。是否继续？',
+      '重启 runtime 沙箱',
+      {
+        type: 'warning',
+        confirmButtonText: '立即重启',
+        cancelButtonText: '取消',
+        distinguishCancelAndClose: true,
+      }
+    )
+    restartingSandbox.value = true
+    const result: any = await SandboxApi.restart()
+    const revision = String(ApiUtil.data(result)?.revision ?? '')
+    ElMessage.success(revision ? `沙箱已重启：${revision.slice(0, 12)}` : '沙箱已重启')
+    await nextTick()
+    await workspaceRef.value?.refresh?.()
+  } catch (error: any) {
+    if ('cancel' === error || 'close' === error) return
+    ElMessage.error(ApiUtil.message(error) || '重启 runtime 沙箱失败')
+  } finally {
+    restartingSandbox.value = false
+  }
 }
 
 /** 删除会话：确认后删除，删的是当前打开的会话时回到新会话状态 */
@@ -183,12 +234,17 @@ const sendRound = (options: any) => {
     ElMessage.warning('上一轮对话还在运行中，请稍候')
     return
   }
+  closeMentionMenu()
   const text = String(options?.text ?? '')
   // 每轮使用独立快照：后续轮次修改输入区或附件对象，不会影响已经展示的用户气泡
   const files: any[] = Array.isArray(options?.files) ? options.files.map((file: any) => ({ ...file })) : []
   const parentId = Number(options?.parentId ?? 0) || 0
   const reuseQuestion = true === options?.reuseQuestion
   sending.value = true
+  stopping.value = false
+  activeRunId.value = createRunId()
+  snapshotTurnEnabled = true
+  recoveredTurn = false
   // 消息统一放在分支视图的消息数组里（历史会话装载后与 info.messages 是同一个数组）
   const list: any[] = branch.messages.value
   let question: any = null
@@ -227,6 +283,7 @@ const sendRound = (options: any) => {
   turn.reply = reply
   turn.question = question
   stream.send({
+    runId: activeRunId.value,
     id: agenticId.value,
     chatId: chatId.value,
     // 分支位置：新消息接在 parentId 之后；reuseQuestion 表示这是重新生成
@@ -240,6 +297,7 @@ const sendRound = (options: any) => {
       ...(filesInput.value ? { files } : {}),
     },
   })
+  schedulePageSnapshot(0)
 }
 
 /** 切换分支：按当前消息的兄弟节点前后移动（只影响展示与续写位置，不动数据） */
@@ -264,7 +322,343 @@ const handleRegenerate = (item: any) => {
 }
 
 const sending = ref(false)
+const stopping = ref(false)
+const activeRunId = ref('')
 const message = ref('')
+const workspaceVisible = ref(false)
+const workspaceRef = ref<any>(null)
+const restartingSandbox = ref(false)
+const composerInputRef = ref<any>(null)
+watch(() => sandbox.enabled, (enabled) => {
+  if (!enabled) workspaceVisible.value = false
+})
+
+/**
+ * 刷新恢复快照：服务端要等整轮运行结束才把提问与回复写进会话，
+ * 页面刷新会丢掉尚未落库的输入、流式正文、思考与执行进度。
+ * sessionStorage 只属于当前标签页，刷新仍保留，关闭标签页后自动清除。
+ */
+const PAGE_SNAPSHOT_VERSION = 1
+const pageSnapshotKey = () => `fs:agentic-dialog:snapshot:${user.info.id || 'anonymous'}`
+let snapshotTimer: number | null = null
+let snapshotTurnEnabled = false
+let recoveredTurn = false
+
+const readPageSnapshot = (): any => {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(pageSnapshotKey()) || 'null')
+    return PAGE_SNAPSHOT_VERSION === Number(value?.version) ? value : null
+  } catch {
+    return null
+  }
+}
+
+const navigationType = () =>
+  String((performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined)?.type || '')
+const refreshingPage = 'reload' === navigationType()
+let pageSnapshot: any = refreshingPage ? readPageSnapshot() : null
+if (
+  pageSnapshot &&
+  routeChatId() &&
+  Number(pageSnapshot.chatId ?? 0) &&
+  routeChatId() !== Number(pageSnapshot.chatId)
+) {
+  pageSnapshot = null
+}
+/** 刷新前正在展示的这一轮：恢复后仍按“未收尾”保存，直到用户离开或开始新一轮 */
+const pendingRestoredParams = ref<Record<string, any> | null>(
+  pageSnapshot?.params && 'object' === typeof pageSnapshot.params ? pageSnapshot.params : null
+)
+
+const snapshotTurn = (): any => {
+  if (!pageSnapshot?.turn && !snapshotTurnEnabled && !recoveredTurn) return null
+  const reply: any = turn.reply
+  const question: any = turn.question
+  if (!reply) return pageSnapshot?.turn ?? null
+  return {
+    question: question
+      ? {
+          role: question.role,
+          content: question.content,
+          createdTime: question.createdTime,
+          notice: question.notice,
+          parentId: question.parentId,
+          files: question.files ?? [],
+        }
+      : null,
+    reply: {
+      role: reply.role,
+      content: reply.content,
+      reasoning: reply.reasoning,
+      notice: reply.notice,
+      createdTime: reply.createdTime,
+      logId: reply.logId,
+      parentId: reply.parentId,
+      progress: reply.progress,
+      rounds: reply.rounds,
+      steps: reply.steps,
+    },
+  }
+}
+
+const writePageSnapshot = (): void => {
+  if (null !== snapshotTimer) {
+    window.clearTimeout(snapshotTimer)
+    snapshotTimer = null
+  }
+  try {
+    const activeTurn = snapshotTurn()
+    const snapshot = {
+      version: PAGE_SNAPSHOT_VERSION,
+      savedAt: Date.now(),
+      chatId: Number(chatId.value ?? 0) || 0,
+      agenticId: agenticId.value,
+      draft: String(message.value ?? ''),
+      files: (runFiles.value ?? []).map((file: any) => ({ ...file })),
+      params: { ...paramValues.value },
+      turn: activeTurn,
+    }
+    if (
+      !activeTurn &&
+      !snapshot.draft &&
+      !snapshot.files.length &&
+      !Object.keys(snapshot.params).length
+    ) {
+      sessionStorage.removeItem(pageSnapshotKey())
+      return
+    }
+    sessionStorage.setItem(pageSnapshotKey(), JSON.stringify(snapshot))
+  } catch {
+    // 存储空间不足或被浏览器禁用时不阻断对话；当前页面内的内容仍完整可用。
+  }
+}
+
+/** 流式增量很密，最多每 250ms 序列化一次；刷新 / 离开时再由 pagehide 立即追平 */
+const schedulePageSnapshot = (delay = 250): void => {
+  if (null !== snapshotTimer) return
+  snapshotTimer = window.setTimeout(writePageSnapshot, delay)
+}
+
+const clearTurnSnapshot = (): void => {
+  snapshotTurnEnabled = false
+  recoveredTurn = false
+  pageSnapshot = null
+  schedulePageSnapshot(0)
+}
+
+/** 会话详情已经包含同一提问后的回复时，以服务端落库结果为准，不再叠一份本地快照 */
+const turnAlreadyLoaded = (saved: any): boolean => {
+  const questionText = String(saved?.question?.content ?? '')
+  const rows = branch.messages.value
+  for (let index = rows.length - 2; index >= 0; index--) {
+    const row: any = rows[index]
+    if ('user' !== row?.role || String(row.content ?? '') !== questionText) continue
+    const reply: any = rows[index + 1]
+    return 'assistant' === reply?.role && (!!String(reply.content ?? '') || !!reply.notice)
+  }
+  return false
+}
+
+/** 恢复刷新前尚未落库的这一轮；断开的连接不会继续增长，但已收到的内容完整保留 */
+const restoreTurnSnapshot = (saved: any): void => {
+  if (!saved || turnAlreadyLoaded(saved)) {
+    pageSnapshot = null
+    return
+  }
+  const rows = branch.messages.value.slice()
+  const question: any = saved.question
+    ? reactive({
+        ...saved.question,
+        id: 0,
+      })
+    : null
+  const reply: any = reactive({
+    ...saved.reply,
+    id: 0,
+    streaming: false,
+    notice: saved.reply?.notice?.summary
+      ? saved.reply.notice
+      : {
+          summary: '页面刷新后已恢复当前输出',
+          detail: '原流式连接已断开，本轮仍可能在服务端继续执行；完成后刷新本会话可查看完整结果。',
+        },
+  })
+  if (question) rows.push(question)
+  rows.push(reply)
+  branch.setMessages(rows)
+  turn.question = question
+  turn.reply = reply
+  recoveredTurn = true
+  snapshotTurnEnabled = true
+  pageSnapshot = null
+  schedulePageSnapshot(0)
+}
+
+/**
+ * 首轮刷新时 URL 里还没有 chatId，但服务端在开始运行前已经创建了会话行。
+ * 按同一流程、标题与创建时间找回这条会话，恢复后立刻把 chatId 写回路由，
+ * 后续服务端写完最终结果，用户刷新同一地址即可直接看到完整回复。
+ */
+const snapshotChat = (saved: any): any => {
+  const id = String(saved?.agenticId ?? '')
+  const savedAt = Number(saved?.savedAt ?? 0) || 0
+  const content = String(saved?.turn?.question?.content ?? '').trim()
+  const title = ('（按参数运行）' === content ? '' : content).slice(0, 60)
+  const candidates = chats.value.filter((item: any) => (
+    String(item?.agenticId ?? '') === id &&
+    (!savedAt || Number(item?.createdTime ?? 0) >= savedAt - 120_000)
+  ))
+  return candidates.find((item: any) => (
+    title ? String(item?.title ?? '') === title : String(item?.title ?? '') === '新会话'
+  )) ?? null
+}
+
+const restorePageSnapshot = async (saved: any): Promise<void> => {
+  if (!saved) return
+  const savedAgenticId: any = saved.agenticId
+  if (savedAgenticId && agents.value.some((item: any) => String(item.id) === String(savedAgenticId))) {
+    agenticId.value = savedAgenticId
+  }
+  const targetChatId =
+    Number(routeChatId() || saved.chatId || snapshotChat(saved)?.id || 0) || 0
+  if (targetChatId) await handleOpen({ id: targetChatId })
+  // 先恢复开始节点配置，再放回附件；附件开关由开始节点决定，不能反过来被空配置清掉
+  loadStartParams()
+  restoreTurnSnapshot(saved.turn)
+  message.value = String(saved.draft ?? '')
+  runFiles.value = Array.isArray(saved.files) ? saved.files.map((file: any) => ({ ...file })) : []
+  await nextTick()
+  scrollBottom(true)
+}
+
+/** 每轮独立标识：停止接口根据它定位服务端正在执行的编排，不用猜测 chatId。 */
+const createRunId = (): string => {
+  if ('function' === typeof globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID()
+  return `run-${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+/**
+ * 停止生成：先让服务端取消本轮并等它退出写库，再断开本地 SSE、解除输入区锁定。
+ * stopping 期间 SSE 的 onClose 不能提前解锁，否则下一轮可能与旧请求并发写同一会话。
+ */
+const stopGenerating = async () => {
+  if (!sending.value || stopping.value) return
+  stopping.value = true
+  const runId = activeRunId.value
+  try {
+    if (runId) await AgenticApi.stop(runId, { success: false, warning: false })
+  } catch {
+    // 停止接口失败也要断开本地流，不能把输入区永久锁住
+  } finally {
+    stream.abort()
+    if (turn.reply) turn.reply.streaming = false
+    sending.value = false
+    stopping.value = false
+    activeRunId.value = ''
+    ElMessage.info('已停止生成')
+    nextTick(() => scrollBottom())
+  }
+}
+const dialogSkills = computed<any[]>(() =>
+  sandbox.enabled && Array.isArray(agentic.value?.skills) ? agentic.value.skills : []
+)
+
+/**
+ * @ 引用共享技能：候选由服务端按“共享空间已安装 + 当前用户角色命中”返回。
+ * 技能正文在服务端读取，用户只能看到并引用自己有权使用的技能。
+ */
+const mentionOpen = ref(false)
+const mentionQuery = ref('')
+const mentionIndex = ref(0)
+const mentionFrom = ref(0)
+const mentionTo = ref(0)
+const filteredDialogSkills = computed<any[]>(() => {
+  const keyword = mentionQuery.value.trim().toLowerCase()
+  if (!keyword) return dialogSkills.value
+  return dialogSkills.value.filter((skill: any) =>
+    [skill.name, skill.description, skill.token].some((value: any) =>
+      String(value ?? '').toLowerCase().includes(keyword)
+    )
+  )
+})
+
+const composerTextarea = (): HTMLTextAreaElement | null => {
+  const element = composerInputRef.value?.textarea
+  return element instanceof HTMLTextAreaElement ? element : null
+}
+
+const closeMentionMenu = (): void => {
+  mentionOpen.value = false
+  mentionQuery.value = ''
+  mentionIndex.value = 0
+}
+
+const refreshMentionMenu = (input?: string): void => {
+  if (!sandbox.enabled || !queryInput.value) {
+    closeMentionMenu()
+    return
+  }
+  const element = composerTextarea()
+  const value = typeof input === 'string' ? input : String(message.value ?? '')
+  const caret = element ? (element.selectionStart ?? value.length) : value.length
+  const before = value.slice(0, caret)
+  const at = before.lastIndexOf('@')
+  if (at < 0 || /\s/.test(before.slice(at + 1))) {
+    closeMentionMenu()
+    return
+  }
+  mentionFrom.value = at
+  mentionTo.value = caret
+  const nextQuery = before.slice(at + 1)
+  if (nextQuery !== mentionQuery.value) mentionIndex.value = 0
+  mentionQuery.value = nextQuery
+  mentionIndex.value = Math.min(
+    mentionIndex.value,
+    Math.max(0, filteredDialogSkills.value.length - 1)
+  )
+  mentionOpen.value = true
+}
+
+const handleComposerInput = (value: string): void => {
+  message.value = value
+  nextTick(() => refreshMentionMenu(value))
+}
+
+const selectDialogSkill = (index = mentionIndex.value): void => {
+  const skill = filteredDialogSkills.value[index]
+  if (!skill) return
+  const current = String(message.value ?? '')
+  const from = Math.max(0, Math.min(mentionFrom.value, current.length))
+  const to = Math.max(from, Math.min(mentionTo.value, current.length))
+  const token = String(skill.token || `skill:${skill.name}`)
+  message.value = `${current.slice(0, from)}@${token} ${current.slice(to)}`
+  closeMentionMenu()
+  nextTick(() => {
+    const element = composerTextarea()
+    if (!element) return
+    const caret = from + token.length + 2
+    element.setSelectionRange(caret, caret)
+    element.focus()
+  })
+}
+
+const openSkillMention = (): void => {
+  if (!sandbox.enabled || !queryInput.value) return
+  const element = composerTextarea()
+  const value = String(message.value ?? '')
+  const caret = element ? (element.selectionStart ?? value.length) : value.length
+  const before = caret > 0 ? value.slice(caret - 1, caret) : ''
+  const insert = before && !/\s/.test(before) ? ' @' : '@'
+  message.value = `${value.slice(0, caret)}${insert}${value.slice(caret)}`
+  nextTick(() => {
+    const target = composerTextarea()
+    if (!target) return
+    const position = caret + insert.length
+    target.setSelectionRange(position, position)
+    target.focus()
+    refreshMentionMenu(message.value)
+  })
+}
 /** 附件：走文件服务存储，随本轮 inputs.files 传给开始节点（与调试面板一致） */
 const runFiles = ref<any[]>([])
 const pendingFiles = ref<any[]>([])
@@ -324,8 +718,14 @@ const removeComposerFile = (file: any) => {
  */
 const fallbackInvoke = (payload: any, reply: any, question: any) => {
   if (!reply || !question) return Promise.resolve()
+  // SSE 已不可用时改为一次性请求：换一个运行标识，避免与可能尚未退出的原 SSE 冲突。
+  const fallbackRunId = `${payload?.runId || activeRunId.value || createRunId()}-fallback`
+  payload = { ...payload, runId: fallbackRunId }
+  activeRunId.value = fallbackRunId
+  stopping.value = false
   // 本轮已转成一次性调用：先收起「输出中」状态，等待结果回填即可
   reply.streaming = false
+  let persisted = false
   return AgenticApi.invoke(payload, { success: false, warning: false }).then((result: any) => {
     const data: any = ApiUtil.data(result)
     if (null == data) {
@@ -354,6 +754,7 @@ const fallbackInvoke = (payload: any, reply: any, question: any) => {
     if (question) question.id = data.questionId ?? question.id ?? 0
     reply.parentId = data.questionId ? data.questionId : reply.parentId
     branch.commit(reply, data.leafId)
+    persisted = true
   }).catch((error: any) => {
     question.notice = {
       summary: ApiUtil.message(error) || '发送失败',
@@ -361,6 +762,8 @@ const fallbackInvoke = (payload: any, reply: any, question: any) => {
     }
   }).finally(() => {
     sending.value = false
+    if (persisted) clearTurnSnapshot()
+    else schedulePageSnapshot(0)
     nextTick(() => scrollBottom())
   })
 }
@@ -389,6 +792,7 @@ const stream = useAgenticStream({
       reply.content = String(reply.content ?? '') + String(chunk.content ?? '')
       if (chunk.reasoning) reply.reasoning = String(reply.reasoning ?? '') + String(chunk.reasoning)
     }
+    schedulePageSnapshot()
     nextTick(() => scrollBottom())
   },
   // 节点进度：running 表示开始执行，success / failed 表示结束（循环内节点会重复执行）
@@ -396,6 +800,7 @@ const stream = useAgenticStream({
     const reply: any = turn.reply
     if (!reply) return
     AgenticUtil.markStep(reply.progress, step)
+    schedulePageSnapshot()
     nextTick(() => scrollBottom())
   },
   // ReAct 轮次：模型推理开始、工具方法开始调用与返回都实时补进执行过程
@@ -403,6 +808,7 @@ const stream = useAgenticStream({
     const reply: any = turn.reply
     if (!reply) return
     AgenticUtil.markRound(reply.rounds, round)
+    schedulePageSnapshot()
     nextTick(() => scrollBottom())
   },
   /**
@@ -453,10 +859,15 @@ const stream = useAgenticStream({
     if (turn.question) turn.question.id = data.questionId ?? turn.question.id ?? 0
     reply.parentId = data.questionId ? data.questionId : reply.parentId
     branch.commit(reply, data.leafId)
+    clearTurnSnapshot()
   },
   onClose: () => {
     if (turn.reply) turn.reply.streaming = false
-    sending.value = false
+    // 主动停止由 stopGenerating 在服务端收尾后统一解锁；自然结束或异常关闭仍在这里复位
+    if (!stopping.value) {
+      sending.value = false
+      activeRunId.value = ''
+    }
   },
 })
 
@@ -467,6 +878,9 @@ const stream = useAgenticStream({
 const handleComposerSend = (event: Event | KeyboardEvent) => {
   const key = event as KeyboardEvent
   if (key.isComposing || 229 === key.keyCode) return
+  // 这里收到的是完整 keydown，不只是回车。普通字符、Backspace、Delete
+  // 以及 Ctrl/Cmd+C、Ctrl/Cmd+V 都必须交还给浏览器处理，不能触发发送或换行。
+  if ('Enter' !== key.key) return
   // Shift + Enter 浏览器自带换行，交给默认行为
   if (key.shiftKey) return
   // Ctrl / Cmd + Enter 浏览器不会插入换行，手动在光标处换行
@@ -477,6 +891,37 @@ const handleComposerSend = (event: Event | KeyboardEvent) => {
   }
   event.preventDefault()
   handleSend()
+}
+
+/** @ 菜单打开时接管方向键、确认与取消；其余按键保持原发送和换行行为。 */
+const handleComposerKeydown = (event: Event | KeyboardEvent) => {
+  const key = event as KeyboardEvent
+  if (key.isComposing || 229 === key.keyCode) return
+  if (!mentionOpen.value) {
+    handleComposerSend(key)
+    return
+  }
+  if ('ArrowDown' === key.key || 'ArrowUp' === key.key) {
+    const size = filteredDialogSkills.value.length
+    if (size) mentionIndex.value = (mentionIndex.value + ('ArrowDown' === key.key ? 1 : -1) + size) % size
+    event.preventDefault()
+    return
+  }
+  if ('Escape' === key.key) {
+    closeMentionMenu()
+    event.preventDefault()
+    return
+  }
+  if (
+    'Tab' === key.key ||
+    ('Enter' === key.key && !key.shiftKey && !key.ctrlKey && !key.metaKey)
+  ) {
+    event.preventDefault()
+    if (filteredDialogSkills.value.length) selectDialogSkill()
+    else closeMentionMenu()
+    return
+  }
+  handleComposerSend(key)
 }
 
 /** 在光标处插入换行：Ctrl / Cmd + Enter 没有浏览器默认换行，需要手动写回输入内容 */
@@ -522,11 +967,13 @@ const filteredAgents = computed<any[]>(() => {
 })
 /** 选中流程：开始一轮新会话（左侧历史列表保留） */
 const handleAgenticSelect = (item: any) => {
+  closeMentionMenu()
   agenticId.value = item.id
   handleNew()
 }
 /** 切换流程：回到流程选择区 */
 const handleChangeAgentic = () => {
+  closeMentionMenu()
   agenticId.value = ''
   handleNew()
 }
@@ -598,6 +1045,16 @@ const applyStartConfig = (config: any) => {
     values[param.name] = undefined === paramValues.value[param.name] ? paramDefault(param.type) : paramValues.value[param.name]
   })
   paramValues.value = values
+  // 刷新恢复的自定义参数要等开始节点清单加载后再合并，避免被默认值覆盖
+  const restored = pendingRestoredParams.value
+  if (restored && startParams.value.length) {
+    startParams.value.forEach((param: any) => {
+      if (Object.prototype.hasOwnProperty.call(restored, param.name)) {
+        paramValues.value[param.name] = restored[param.name]
+      }
+    })
+    pendingRestoredParams.value = null
+  }
 }
 
 /** 应用开始节点配置：解析该流程的输入清单并缓存 */
@@ -641,13 +1098,24 @@ const loadStartParams = () => {
 // 选中流程后同步开始节点的参数清单
 watch(agenticId, () => loadStartParams())
 
-onMounted(() => {
-  loadAgents()
-  loadChats()
-  // 刷新或重新打开页面：按路由里的对话标识恢复历史会话
+onMounted(async () => {
+  await sandbox.ensure()
+  await loadAgents()
+  await loadChats()
+  if (pageSnapshot) {
+    await restorePageSnapshot(pageSnapshot)
+    return
+  }
+  // 普通进入时按路由里的对话标识恢复历史会话；运行中刷新由上面的快照兜底
   const id = routeChatId()
-  if (id) handleOpen({ id })
+  if (id) await handleOpen({ id })
 })
+
+watch(message, () => schedulePageSnapshot())
+watch([runFiles, paramValues], () => schedulePageSnapshot(), { deep: true })
+
+const flushPageSnapshot = () => writePageSnapshot()
+window.addEventListener('pagehide', flushPageSnapshot)
 
 // 浏览器前进/后退时跟随路由切换会话（选中会话时我们自己写路由，值相同不会重复加载）
 watch(() => route.query.chatId, (value) => {
@@ -660,6 +1128,10 @@ watch(() => route.query.chatId, (value) => {
 // 离开页面时清掉筛选防抖（运行秒表由执行过程组件自己维护）
 onBeforeUnmount(() => {
   window.clearTimeout(keywordTimer)
+  if (null !== snapshotTimer) window.clearTimeout(snapshotTimer)
+  snapshotTimer = null
+  writePageSnapshot()
+  window.removeEventListener('pagehide', flushPageSnapshot)
 })
 </script>
 
@@ -709,164 +1181,256 @@ onBeforeUnmount(() => {
     <el-splitter-panel class="dialog-main">
       <!-- v-loading 挂在真实元素上：el-splitter-panel 的根是 fragment，指令挂组件上不生效 -->
       <div class="dialog-main-body" v-loading="infoLoading">
-        <header class="dialog-head">
-          <template v-if="agenticId">
-            <el-avatar class="head-avatar" :icon="MagicStick" />
-            <span class="dialog-title">{{ agentic.name }}</span>
-            <el-tag class="head-tag" size="small" effect="plain">{{ agentic.modeText || agentic.mode }}</el-tag>
-            <el-button class="dialog-switch" link type="primary" :icon="Switch" @click="handleChangeAgentic">切换流程</el-button>
-          </template>
-          <template v-else>
-            <span class="dialog-title">流程对话</span>
-            <span class="dialog-sub">选择一个已发布的流程开始对话</span>
-          </template>
-        </header>
-        <!-- 未选流程：居中展示可用流程，带检索 -->
-        <div class="dialog-picker" v-if="!agenticId">
-          <div class="picker-inner">
-            <div class="picker-head">
-              <div class="picker-head-main">
-                <span class="picker-title">选择要对话的流程</span>
-                <span class="picker-sub">按名称、描述或标签检索已授权给你的流程</span>
-              </div>
-              <el-input
-                class="picker-search"
-                v-model="agenticKeyword"
-                clearable
-                :prefix-icon="Search"
-                placeholder="搜索流程" />
-            </div>
-            <div class="picker-list">
-              <div class="picker-item" :key="item.id" v-for="item in filteredAgents" @click="handleAgenticSelect(item)">
-                <div class="picker-item-avatar">{{ String(item.name || '流').slice(0, 1) }}</div>
-                <div class="picker-item-main">
-                  <div class="picker-item-head">
-                    <span class="picker-item-name">{{ item.name }}</span>
-                    <el-tag size="small" effect="plain">{{ item.modeText || item.mode }}</el-tag>
+        <el-splitter class="dialog-main-splitter">
+          <el-splitter-panel class="dialog-conversation" :min="320">
+            <header class="dialog-head">
+              <template v-if="agenticId">
+                <el-avatar class="head-avatar" :icon="MagicStick" />
+                <span class="dialog-title">{{ agentic.name }}</span>
+                <el-tag class="head-tag" size="small" effect="plain">{{ agentic.modeText || agentic.mode }}</el-tag>
+                <el-button class="dialog-switch" link type="primary" :icon="Switch" @click="handleChangeAgentic">切换流程</el-button>
+                <el-button
+                  v-if="sandbox.enabled"
+                  class="dialog-restart"
+                  link
+                  type="primary"
+                  :icon="Refresh"
+                  :loading="restartingSandbox"
+                  :disabled="sending || stopping"
+                  @click="restartSandbox">
+                  重启沙箱
+                </el-button>
+                <el-button
+                  v-if="sandbox.enabled"
+                  class="dialog-space"
+                  link
+                  type="primary"
+                  :icon="FolderOpened"
+                  @click="workspaceVisible = !workspaceVisible">
+                  {{ workspaceVisible ? '收起个人空间' : '个人空间' }}
+                </el-button>
+              </template>
+              <template v-else>
+                <span class="dialog-title">流程对话</span>
+                <span class="dialog-sub">选择一个已发布的流程开始对话</span>
+              </template>
+            </header>
+            <!-- 未选流程：居中展示可用流程，带检索 -->
+            <div class="dialog-picker" v-if="!agenticId">
+              <div class="picker-inner">
+                <div class="picker-head">
+                  <div class="picker-head-main">
+                    <span class="picker-title">选择要对话的流程</span>
+                    <span class="picker-sub">按名称、描述或标签检索已授权给你的流程</span>
                   </div>
-                  <div class="picker-item-desc">{{ item.description || '暂无描述' }}</div>
+                  <el-input
+                    class="picker-search"
+                    v-model="agenticKeyword"
+                    clearable
+                    :prefix-icon="Search"
+                    placeholder="搜索流程" />
+                </div>
+                <div class="picker-list">
+                  <div
+                    class="picker-item"
+                    :key="item.id"
+                    v-for="item in filteredAgents"
+                    @click="handleAgenticSelect(item)">
+                    <div class="picker-item-avatar">{{ String(item.name || '流').slice(0, 1) }}</div>
+                    <div class="picker-item-main">
+                      <div class="picker-item-head">
+                        <span class="picker-item-name">{{ item.name }}</span>
+                        <el-tag size="small" effect="plain">{{ item.modeText || item.mode }}</el-tag>
+                      </div>
+                      <div class="picker-item-desc">{{ item.description || '暂无描述' }}</div>
+                    </div>
+                  </div>
+                  <el-empty
+                    class="picker-empty"
+                    description="没有可用的流程"
+                    :image-size="80"
+                    v-if="!filteredAgents.length" />
                 </div>
               </div>
-              <el-empty class="picker-empty" description="没有可用的流程" :image-size="80" v-if="!filteredAgents.length" />
             </div>
-          </div>
-        </div>
-      <div class="dialog-chat" v-else>
-        <div class="dialog-body" ref="chatRef" @scroll="handleScroll">
-        <ChatMessage
-          class="message"
-          :key="index"
-          v-for="(item, index) in messages"
-          :item="item"
-          :streaming="item.streaming"
-          :disabled="feeding === item.id"
-          :branch="branch.branchOf(item)"
-          :editable="'user' === item.role && !!item.id && !sending"
-          :regenerable="'assistant' === item.role && !!item.id && !sending"
-          @submit="(payload: any) => handleFeedback(item, payload)"
-          @switch="(step: number) => handleSwitch(item, step)"
-          @edit="(content: string) => handleEdit(item, content)"
-          @regenerate="handleRegenerate(item)">
-          <!-- 执行过程（置顶）：节点与节点内部的工具调用全部用时间线展示，运行中实时刷新 -->
-          <template #steps>
-            <AgenticTimeline
-              v-if="'assistant' === item.role && (item.logId || item.streaming)"
-              :steps="stepsOf(item)"
-              :progress="item.progress"
-              :rounds="item.rounds"
-              :streaming="item.streaming"
-              :loading="stepLoading[String(item.logId)]"
-              :log-id="item.logId"
-              @open="loadSteps(item)" />
-          </template>
-        </ChatMessage>
-            <!-- 空状态：关闭用户输入时没有可填内容，文案改为直接发送 -->
-            <el-empty
-              class="dialog-empty"
-              :description="queryInput ? '还没有对话，输入内容开始吧' : '还没有对话，点击发送开始运行'"
-              :image-size="80"
-              v-if="!messages.length && !sending" />
-          </div>
-        <!-- 电梯导航：按用户消息生成右侧横条，点击定位到对应气泡（组件见 components/Chat） -->
-        <ChatElevator
-          :target="chatRef"
-          :revision="messages.length"
-          selector="[data-chat-role='user']"
-          text-selector="[data-chat-text]" />
-        </div>
-        <footer class="dialog-composer" v-if="agenticId">
-          <!-- 新建会话的自定义参数：开始节点配置了参数时直接展示表单（固定输入 query / files 在下方输入区） -->
-          <div class="params-box" v-if="!chatId && startParams.length">
-            <div class="params-head">
-              <span class="params-title">参数配置</span>
-              <span class="params-count">{{ startParams.length }} 个自定义参数</span>
-              <span class="params-missing" v-if="missingParams.length">必填未填写：{{ missingText }}</span>
+            <div class="dialog-chat" v-else>
+              <el-scrollbar ref="chatScrollbarRef" class="dialog-scrollbar" @scroll="handleScroll">
+                <div class="dialog-body">
+                  <ChatMessage
+                    class="message"
+                    :key="index"
+                    v-for="(item, index) in messages"
+                    :item="item"
+                    :streaming="item.streaming"
+                    :disabled="feeding === item.id"
+                    :branch="branch.branchOf(item)"
+                    :editable="'user' === item.role && !!item.id && !sending"
+                    :regenerable="'assistant' === item.role && !!item.id && !sending"
+                    @submit="(payload: any) => handleFeedback(item, payload)"
+                    @switch="(step: number) => handleSwitch(item, step)"
+                    @edit="(content: string) => handleEdit(item, content)"
+                    @regenerate="handleRegenerate(item)">
+                    <!-- 执行过程（置顶）：节点与节点内部的工具调用全部用时间线展示，运行中实时刷新 -->
+                    <template #steps>
+                      <AgenticTimeline
+                        v-if="'assistant' === item.role && (item.logId || item.streaming)"
+                        :steps="stepsOf(item)"
+                        :progress="item.progress"
+                        :rounds="item.rounds"
+                        :streaming="item.streaming"
+                        :loading="stepLoading[String(item.logId)]"
+                        :log-id="item.logId"
+                        @open="loadSteps(item)" />
+                    </template>
+                  </ChatMessage>
+                  <!-- 空状态：关闭用户输入时没有可填内容，文案改为直接发送 -->
+                  <el-empty
+                    class="dialog-empty"
+                    :description="queryInput ? '还没有对话，输入内容开始吧' : '还没有对话，点击发送开始运行'"
+                    :image-size="80"
+                    v-if="!messages.length && !sending" />
+                </div>
+              </el-scrollbar>
+              <!-- 电梯导航：按用户消息生成右侧横条，点击定位到对应气泡（组件见 components/Chat） -->
+              <ChatElevator
+                :target="chatRef"
+                :revision="messages.length"
+                selector="[data-chat-role='user']"
+                text-selector="[data-chat-text]" />
             </div>
-            <el-form class="params-form" label-position="top">
-              <el-form-item :key="item.name" v-for="item in startParams">
-                <template #label>
-                  <span class="params-label">{{ item.label || item.name }}</span>
-                  <span class="params-alias" v-if="item.label && item.label !== item.name">{{ item.name }}</span>
-                  <el-tag class="params-required" type="danger" size="small" effect="plain" v-if="item.required">必填</el-tag>
-                </template>
+            <footer class="dialog-composer" v-if="agenticId">
+              <!-- 新建会话的自定义参数：开始节点配置了参数时直接展示表单（固定输入 query / files 在下方输入区） -->
+              <div class="params-box" v-if="!chatId && startParams.length">
+                <div class="params-head">
+                  <span class="params-title">参数配置</span>
+                  <span class="params-count">{{ startParams.length }} 个自定义参数</span>
+                  <span class="params-missing" v-if="missingParams.length">必填未填写：{{ missingText }}</span>
+                </div>
+                <el-form class="params-form" label-position="top">
+                  <el-form-item :key="item.name" v-for="item in startParams">
+                    <template #label>
+                      <span class="params-label">{{ item.label || item.name }}</span>
+                      <span class="params-alias" v-if="item.label && item.label !== item.name">{{ item.name }}</span>
+                      <el-tag class="params-required" type="danger" size="small" effect="plain" v-if="item.required">必填</el-tag>
+                    </template>
+                    <el-input
+                      v-if="'Paragraph' === item.type"
+                      v-model="paramValues[item.name]"
+                      type="textarea"
+                      :rows="2"
+                      :placeholder="item.description" />
+                    <el-input-number
+                      v-else-if="['Number', 'Integer'].indexOf(item.type) !== -1"
+                      v-model="paramValues[item.name]"
+                      :controls="false"
+                      :placeholder="item.description" />
+                    <el-switch v-else-if="'Boolean' === item.type" v-model="paramValues[item.name]" />
+                    <el-input v-else v-model="paramValues[item.name]" :placeholder="item.description" />
+                  </el-form-item>
+                </el-form>
+              </div>
+              <!-- 与调试面板一致：一个圆角输入框，内部上为文本区、下为按钮行；
+                   开始节点关闭「用户输入」时不展示文本区，关闭「文件列表」时不展示上传入口 -->
+              <div class="composer-box">
+                <div v-if="sandbox.enabled && mentionOpen" class="mention-menu">
+                  <div class="mention-head">
+                    <span>引用共享技能</span>
+                    <small>↑ ↓ 选择 · Enter 确认 · Esc 取消</small>
+                  </div>
+                  <div class="mention-list">
+                    <button
+                      v-for="(skill, index) in filteredDialogSkills"
+                      :key="skill.id || skill.name"
+                      type="button"
+                      class="mention-item"
+                      :class="{ active: index === mentionIndex }"
+                      @mouseenter="mentionIndex = index"
+                      @mousedown.prevent="selectDialogSkill(index)">
+                      <span class="mention-name">@{{ skill.token || `skill:${skill.name}` }}</span>
+                      <span class="mention-desc">{{ skill.description || skill.name }}</span>
+                    </button>
+                    <div v-if="!filteredDialogSkills.length" class="mention-empty">
+                      当前用户没有可用的共享技能
+                    </div>
+                  </div>
+                </div>
+                <!-- 第 1 行：附件回显（没有附件时整行不占位） -->
+                <ChatAttachments
+                  class="composer-files"
+                  title="已添加附件"
+                  :files="composerFiles"
+                  removable
+                  @remove="removeComposerFile" />
                 <el-input
-                  v-if="'Paragraph' === item.type"
-                  v-model="paramValues[item.name]"
+                  v-if="queryInput"
+                  ref="composerInputRef"
+                  class="composer-input"
+                  v-model="message"
                   type="textarea"
-                  :rows="2"
-                  :placeholder="item.description" />
-                <el-input-number
-                  v-else-if="['Number', 'Integer'].indexOf(item.type) !== -1"
-                  v-model="paramValues[item.name]"
-                  :controls="false"
-                  :placeholder="item.description" />
-                <el-switch v-else-if="'Boolean' === item.type" v-model="paramValues[item.name]" />
-                <el-input v-else v-model="paramValues[item.name]" :placeholder="item.description" />
-              </el-form-item>
-            </el-form>
-          </div>
-          <!-- 与调试面板一致：一个圆角输入框，内部上为文本区、下为按钮行；
-               开始节点关闭「用户输入」时不展示文本区，关闭「文件列表」时不展示上传入口 -->
-          <div class="composer-box">
-            <!-- 第 1 行：附件回显（没有附件时整行不占位） -->
-            <ChatAttachments
-              class="composer-files"
-              title="已添加附件"
-              :files="composerFiles"
-              removable
-              @remove="removeComposerFile" />
-            <el-input
-              v-if="queryInput"
-              class="composer-input"
-              v-model="message"
-              type="textarea"
-              :autosize="{ minRows: 1, maxRows: 8 }"
-              resize="none"
-              placeholder="请输入内容（Enter 发送，Shift+Enter 换行）"
-              @keydown.enter="handleComposerSend" />
-            <div class="composer-tools">
-              <div class="composer-tools-main">
-                <el-upload v-if="filesInput" multiple :show-file-list="false" :before-upload="handleUpload">
-                  <el-tooltip content="上传文件（可多选，也可连续上传）" placement="top">
-                    <el-button class="composer-attach" link :icon="Paperclip" :loading="uploading" />
-                  </el-tooltip>
-                </el-upload>
-                <span class="composer-tips">{{ queryInput ? 'Enter 发送，Shift + Enter 换行' : '开始节点未启用用户输入，可直接发送' }}</span>
+                  :autosize="{ minRows: 1, maxRows: 8 }"
+                  resize="none"
+                  :placeholder="sandbox.enabled && dialogSkills.length
+                    ? '请输入内容（@ 引用共享技能，Enter 发送，Shift+Enter 换行）'
+                    : '请输入内容（Enter 发送，Shift+Enter 换行）'"
+                  @input="handleComposerInput"
+                  @keydown="handleComposerKeydown" />
+                <div class="composer-tools">
+                  <div class="composer-tools-main">
+                    <el-tooltip content="引用共享技能（也可直接输入 @）" placement="top">
+                      <el-button
+                        v-if="sandbox.enabled && dialogSkills.length"
+                        class="composer-attach"
+                        link
+                        :icon="MagicStick"
+                        @click="openSkillMention">
+                        技能
+                      </el-button>
+                    </el-tooltip>
+                    <el-upload v-if="filesInput" multiple :show-file-list="false" :before-upload="handleUpload">
+                      <el-tooltip content="上传文件（可多选，也可连续上传）" placement="top">
+                        <el-button class="composer-attach" link :icon="Paperclip" :loading="uploading">
+                          附件
+                        </el-button>
+                      </el-tooltip>
+                    </el-upload>
+                    <span class="composer-tips">{{ queryInput ? 'Enter 发送，Shift + Enter 换行' : '开始节点未启用用户输入，可直接发送' }}</span>
+                  </div>
+                  <div class="composer-tools-end">
+                    <el-button
+                      v-if="sending"
+                      class="composer-send composer-stop"
+                      circle
+                      type="danger"
+                      :title="stopping ? '正在停止生成…' : '停止生成'"
+                      :aria-label="stopping ? '正在停止生成' : '停止生成'"
+                      :loading="stopping"
+                      :disabled="stopping"
+                      @click="stopGenerating">
+                      <span v-if="!stopping" class="composer-stop-square" aria-hidden="true" />
+                    </el-button>
+                    <el-button
+                      v-else
+                      class="composer-send"
+                      circle
+                      type="primary"
+                      :icon="Promotion"
+                      title="发送"
+                      :disabled="!canSend"
+                      @click="handleSend" />
+                  </div>
+                </div>
               </div>
-              <div class="composer-tools-end">
-                <el-button
-                  class="composer-send"
-                  circle
-                  type="primary"
-                  :icon="Promotion"
-                  title="发送"
-                  :loading="sending"
-                  :disabled="!canSend"
-                  @click="handleSend" />
-              </div>
-            </div>
-          </div>
-        </footer>
+            </footer>
+          </el-splitter-panel>
+          <el-splitter-panel
+            v-if="sandbox.enabled && workspaceVisible"
+            class="dialog-workspace"
+            size="300px"
+            :min="260"
+            :max="720">
+            <WorkspaceFiles ref="workspaceRef" :running="sending" />
+          </el-splitter-panel>
+        </el-splitter>
       </div>
     </el-splitter-panel>
   </el-splitter>
@@ -883,6 +1447,8 @@ $dialog-inset: $dialog-avatar + $dialog-gap;       /* 38px：一侧头像区宽�
 $dialog-min: 620px;                                /* 内容列最小宽度 */
 $dialog-max: 820px;                                /* 内容列最大宽度：气泡与输入框共用 */
 $dialog-row-max: $dialog-max + $dialog-inset * 2;  /* 896px：消息行总宽 */
+$dialog-page-gutter: 24px;                         /* 中间对话区左右留白 */
+$dialog-composer-inset: $dialog-page-gutter + $dialog-inset;
 $dialog-output-font: "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
 $dialog-output-size: 13.5px;
 $dialog-output-line-height: 1.75;
@@ -919,6 +1485,19 @@ $dialog-output-line-height: 1.75;
   }
   :deep(.dialog-main) {
     min-width: 0;
+    background: var(--el-bg-color);
+  }
+  :deep(.dialog-main-splitter) {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+  }
+  :deep(.dialog-conversation),
+  :deep(.dialog-workspace) {
+    min-width: 0;
+  }
+  :deep(.dialog-workspace) {
     background: var(--el-bg-color);
   }
 }
@@ -1035,7 +1614,9 @@ $dialog-output-line-height: 1.75;
     flex: none;
     @include flex-start();
     gap: 8px;
-    padding: 10px 16px;
+    box-sizing: border-box;
+    height: 46px;
+    padding: 0 16px;
     border-bottom: solid 1px var(--el-border-color-lighter);
     .head-avatar {
       flex: none;
@@ -1065,6 +1646,9 @@ $dialog-output-line-height: 1.75;
     .dialog-switch {
       flex: none;
       margin-left: auto;
+    }
+    .dialog-space {
+      flex: none;
     }
   }
   /* 未选流程：居中展示可用流程并支持检索 */
@@ -1178,20 +1762,27 @@ $dialog-output-line-height: 1.75;
     display: flex;
     flex-direction: column;
   }
-  .dialog-body {
+  .dialog-scrollbar {
     flex: 1;
+    min-width: 0;
     min-height: 0;
+    width: 100%;
+    :deep(.el-scrollbar__view) {
+      min-height: 100%;
+    }
+  }
+  .dialog-body {
+    min-height: 100%;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    padding: 16px 40px 8px;
-    overflow-x: auto;
-    overflow-y: auto;
-    /* 两侧都预留滚动条宽度：有/无滚动条时消息列中心都不偏移 */
-    scrollbar-gutter: stable both-edges;
+    padding: 16px $dialog-page-gutter 8px;
     /* 消息列限宽居中，与其它对话页观感一致 */
     /* 消息行：结构在 components/Chat/ChatMessage.vue，这里只保留对话页自己的列宽与观感 */
     .message {
       @include dialog-column($dialog-min + $dialog-inset * 2, $dialog-row-max);
+      box-sizing: border-box;
+      padding-right: $dialog-inset;
       flex: none;
       gap: $dialog-gap;
       & + .message {
@@ -1205,8 +1796,8 @@ $dialog-output-line-height: 1.75;
         font-size: 13px;
       }
       /**
-       * 气泡宽度＝输入框宽度（max-width 兜住，不越过两侧头像/异常图标那条竖线）；
-       * 不再给气泡留整条头像区的外边距，异常图标才会紧贴气泡（留 10px 的行间距）
+       * 消息行两侧各留头像区：助手头像在左、用户头像在右，都位于正文内容列之外；
+       * 气泡与输入框共享中间的内容列，展开个人空间后也不会把用户头像算进宽度。
        */
       :deep(.chat-bubble) {
         flex: 1 1 auto;
@@ -1221,6 +1812,10 @@ $dialog-output-line-height: 1.75;
         padding: 9px 12px;
         border-radius: 10px;
         background: var(--el-color-primary-light-9);
+      }
+      &.is-user {
+        padding-right: 0;
+        padding-left: $dialog-inset;
       }
       /**
        * Agent 输出优先保证长文阅读：正文、列表与代码块使用同一套字阶和纵向节奏，
@@ -1264,8 +1859,8 @@ $dialog-output-line-height: 1.75;
   .dialog-composer {
     flex: none;
     width: 100%;
-    /* 左右内边距＝消息区内边距＋头像区：输入框与气泡同一条竖线 */
-    padding: 12px ($dialog-inset + 40px) 16px;
+    /* 左右头像都在消息内容列之外，输入框沿用同一个内容列的边界 */
+    padding: 12px $dialog-composer-inset 16px;
     background: var(--el-bg-color);
     /* 新建会话参数表单：与输入框同一列，字段顺序与开始节点配置一致 */
     .params-box {
@@ -1324,6 +1919,7 @@ $dialog-output-line-height: 1.75;
     /* 与调试面板一致：圆角输入框，聚焦时描边高亮并带一圈浅色光晕 */
     .composer-box {
       @include dialog-column($dialog-min, $dialog-max);
+      position: relative;
       padding: 8px 12px;
       border-radius: 10px;
       border: solid 1px var(--el-border-color);
@@ -1335,6 +1931,75 @@ $dialog-output-line-height: 1.75;
       &:focus-within {
         border-color: var(--el-color-primary);
         box-shadow: 0 0 0 3px var(--el-color-primary-light-9);
+      }
+    }
+    .mention-menu {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: calc(100% + 6px);
+      z-index: 20;
+      overflow: hidden;
+      border: solid 1px var(--el-border-color-light);
+      border-radius: 10px;
+      background: var(--el-bg-color);
+      box-shadow: 0 10px 30px rgb(0 0 0 / 12%);
+      .mention-head {
+        @include flex-between();
+        gap: 12px;
+        padding: 8px 12px;
+        border-bottom: solid 1px var(--el-border-color-lighter);
+        font-size: 12px;
+        color: var(--el-text-color-primary);
+        small {
+          color: var(--el-text-color-placeholder);
+          font-size: 11px;
+        }
+      }
+      .mention-list {
+        max-height: 260px;
+        overflow: auto;
+        padding: 4px;
+      }
+      .mention-item {
+        display: flex;
+        width: 100%;
+        min-width: 0;
+        align-items: center;
+        gap: 10px;
+        padding: 7px 8px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: var(--el-text-color-regular);
+        text-align: left;
+        cursor: pointer;
+        &.active {
+          background: var(--el-color-primary-light-9);
+          color: var(--el-color-primary);
+        }
+      }
+      .mention-name {
+        max-width: 45%;
+        flex: none;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        font-size: 12px;
+      }
+      .mention-desc {
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        color: var(--el-text-color-placeholder);
+        font-size: 12px;
+      }
+      .mention-empty {
+        padding: 14px 12px;
+        text-align: center;
+        color: var(--el-text-color-placeholder);
+        font-size: 12px;
       }
     }
     /* 文本区域占满整宽、无自身边框，高度只随内容增减 */
@@ -1384,6 +2049,14 @@ $dialog-output-line-height: 1.75;
         .composer-send {
           flex: none;
         }
+        /* 停止语义用实心小方块，比暂停图标更明确；外圈仍保持输入区统一的圆形按钮 */
+        .composer-stop-square {
+          display: block;
+          width: 9px;
+          height: 9px;
+          border-radius: 2px;
+          background: currentcolor;
+        }
       }
     }
     /* 附件回显：文件卡自动换行 */
@@ -1391,5 +2064,6 @@ $dialog-output-line-height: 1.75;
       margin-bottom: 6px;
     }
   }
+
 }
 </style>

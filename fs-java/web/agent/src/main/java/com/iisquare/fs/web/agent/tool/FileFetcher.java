@@ -3,6 +3,7 @@ package com.iisquare.fs.web.agent.tool;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.base.web.util.RpcUtil;
+import com.iisquare.fs.web.agent.core.AgenticCancellation;
 import com.iisquare.fs.web.core.rpc.FileRpc;
 
 import java.io.InputStream;
@@ -38,17 +39,28 @@ public class FileFetcher {
      * 按下载地址取回文件字节
      */
     public static byte[] bytes(String url, String name) throws Exception {
+        return bytes(url, name, null);
+    }
+
+    /** 按下载地址取回文件字节；编排运行时传入取消标识，停止后立即断开下载连接。 */
+    public static byte[] bytes(String url, String name, AgenticCancellation cancellation) throws Exception {
+        if (null != cancellation) cancellation.check();
         HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        Runnable release = null == cancellation ? () -> {} : cancellation.register(connection::disconnect);
         try {
+            if (null != cancellation) cancellation.check();
             connection.setRequestMethod("GET");
             connection.setConnectTimeout(CONNECT_TIMEOUT);
             connection.setReadTimeout(READ_TIMEOUT);
             int status = connection.getResponseCode();
             if (200 != status) throw new IllegalStateException("下载文件失败：" + status + " " + name);
             try (InputStream stream = connection.getInputStream()) {
-                return stream.readAllBytes();
+                byte[] bytes = stream.readAllBytes();
+                if (null != cancellation) cancellation.check();
+                return bytes;
             }
         } finally {
+            release.run();
             connection.disconnect();
         }
     }

@@ -45,6 +45,7 @@ import { imageTitle } from '@renderer/core/ImageTitle'
 import { localPathAt, localPathsInText } from '@renderer/core/LocalPath'
 import { renderedMessageHtml } from '@renderer/utils/MessageExportUtil'
 import { useChatViewStore } from '@renderer/stores/chatView'
+import { useThemeStore } from '@renderer/stores/theme'
 import FileContextMenu from './FileContextMenu.vue'
 import loadingImage from '@renderer/assets/images/knowledge-image-loading.svg?url'
 import fallbackImage from '@renderer/assets/images/knowledge-image-fallback.svg?url'
@@ -94,6 +95,7 @@ const props = defineProps<{
 }>()
 
 const chatView = useChatViewStore()
+const theme = useThemeStore()
 const typographyStyle = computed<Record<string, string> | undefined>(() => {
   if (!props.large) return undefined
   return {
@@ -454,11 +456,25 @@ function scheduleRender(): void {
   }, RENDER_WINDOW)
 }
 
-watch([source, () => Boolean(props.streaming), () => Boolean(props.complete)], scheduleRender)
+watch(
+  [source, () => Boolean(props.streaming), () => Boolean(props.complete), () => theme.resolved],
+  scheduleRender
+)
 watch(imageSources, scheduleImageSync, { flush: 'post' })
 watch(() => chatView.codeMode, scheduleCodeNumberSync, { flush: 'post' })
 
 let mermaidReady: Promise<MermaidRuntime> | null = null
+
+function applyMermaidTheme(runtime: MermaidRuntime): void {
+  runtime.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    theme: 'dark' === theme.resolved ? 'dark' : 'default',
+    flowchart: { htmlLabels: false, useMaxWidth: true },
+    sequence: { useMaxWidth: true },
+    gantt: { useMaxWidth: true }
+  })
+}
 
 function loadMermaid(): Promise<MermaidRuntime> {
   if (mermaidReady) return mermaidReady
@@ -466,14 +482,7 @@ function loadMermaid(): Promise<MermaidRuntime> {
     Boolean(window.mermaid)
   ).then(() => {
     if (!window.mermaid) throw new Error('Mermaid 运行时未加载')
-    window.mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: 'default',
-      flowchart: { htmlLabels: false, useMaxWidth: true },
-      sequence: { useMaxWidth: true },
-      gantt: { useMaxWidth: true }
-    })
+    applyMermaidTheme(window.mermaid)
     return window.mermaid
   })
   mermaidReady.catch(() => {
@@ -515,6 +524,7 @@ async function renderMermaid(block: HTMLElement, sequence: number): Promise<void
   if (disposed || sequence !== renderSequence || !block.isConnected) return
   const id = `fsBotMermaid${Date.now()}${++mermaidId}`
   try {
+    applyMermaidTheme(runtime)
     const rendered = await Promise.resolve(runtime.render(id, diagramSource(block)))
     if (disposed || sequence !== renderSequence || !block.isConnected) return
     const svg = 'string' === typeof rendered ? rendered : rendered.svg
@@ -542,7 +552,7 @@ async function renderECharts(block: HTMLElement, sequence: number): Promise<void
   block.querySelector('.fs-diagram-source')?.remove()
   // 先切到 ready 让 CSS 给 ECharts 固定画布尺寸，再初始化，避免先用占位高度布局。
   block.dataset.state = 'ready'
-  const chart = runtime.init(block)
+  const chart = runtime.init(block, 'dark' === theme.resolved ? 'dark' : null)
   const exportChart = async (width: number, height: number): Promise<string> => {
     const host = document.createElement('div')
     host.style.cssText = `position:fixed;left:-100000px;top:0;width:${width}px;height:${height}px;visibility:hidden;pointer-events:none;`
@@ -909,13 +919,16 @@ async function renderNow(): Promise<void> {
   if (!source.value.trim()) return
   try {
     await Vditor.preview(next, source.value, {
-      mode: 'light',
+      mode: 'dark' === theme.resolved ? 'dark' : 'light',
       lang: 'zh_CN',
       cdn: vditorCdn(),
+      theme: {
+        current: 'dark' === theme.resolved ? 'dark' : 'light'
+      },
       hljs: {
         enable: true,
         lineNumber: true,
-        style: 'github'
+        style: 'dark' === theme.resolved ? 'github-dark' : 'github'
       },
       transform: prepareImageHtml,
       after: () => removeInlineEventHandlers(next)
@@ -1066,7 +1079,8 @@ function imageContextTarget(image: HTMLImageElement): FileContextTarget | null {
     return {
       kind: 'remote',
       name: ref.name || pathName(url.split(/[?#]/)[0] || url) || '图片',
-      url
+      url,
+      image: true
     }
   }
 
@@ -1075,7 +1089,8 @@ function imageContextTarget(image: HTMLImageElement): FileContextTarget | null {
   return {
     kind: 'remote',
     name: imageDisplayName(image),
-    url: source
+    url: source,
+    image: true
   }
 }
 
@@ -1238,6 +1253,7 @@ function onCodeCopy(event: MouseEvent): boolean {
     overflow: visible;
     font-size: var(--chat-bubble-font-size, 13px);
     line-height: var(--chat-bubble-line-height, 1.7);
+    color: var(--el-text-color-primary);
 
     > :first-child {
       margin-top: 0 !important;

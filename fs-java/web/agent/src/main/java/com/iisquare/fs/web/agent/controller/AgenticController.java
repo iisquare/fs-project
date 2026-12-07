@@ -5,7 +5,12 @@ import com.iisquare.fs.base.core.util.ApiUtil;
 import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.web.agent.service.AgenticService;
 import com.iisquare.fs.web.agent.entity.AgenticDialog;
+import com.iisquare.fs.web.agent.sandbox.SandboxAvailability;
+import com.iisquare.fs.web.agent.sandbox.SandboxControlClient;
+import com.iisquare.fs.web.agent.sandbox.SandboxProperties;
+import com.iisquare.fs.web.agent.sandbox.SandboxWorkspaceService;
 import com.iisquare.fs.web.core.rbac.ApiKeyAuth;
+import com.iisquare.fs.web.core.rbac.DefaultRbacService;
 import com.iisquare.fs.web.core.rbac.Permission;
 import com.iisquare.fs.web.core.rbac.PermitControllerBase;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,12 +20,18 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import java.io.InputStream;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +50,12 @@ public class AgenticController extends PermitControllerBase {
 
     @Autowired
     AgenticService agenticService;
+    @Autowired
+    SandboxWorkspaceService sandboxWorkspaceService;
+    @Autowired
+    SandboxProperties sandboxProperties;
+    @Autowired
+    DefaultRbacService rbacService;
 
     @RequestMapping("/list")
     @Permission("")
@@ -90,6 +107,7 @@ public class AgenticController extends PermitControllerBase {
     public String configAction(ModelMap model) {
         model.put("status", agenticService.status());
         model.put("sorts", agenticService.sorts());
+        model.put("sandboxEnabled", sandboxProperties.isEnabled());
         return ApiUtil.echoResult(0, null, model);
     }
 
@@ -130,6 +148,173 @@ public class AgenticController extends PermitControllerBase {
         return ApiUtil.echoResult(agenticService.upload(file, request));
     }
 
+    @RequestMapping("/workspace/list")
+    @Permission("")
+    public String workspaceListAction(@RequestBody Map<?, ?> param, HttpServletRequest request) throws Exception {
+        if (!sandboxProperties.isEnabled()) return SandboxAvailability.echo();
+        return ApiUtil.echoResult(0, null,
+                sandboxWorkspaceService.list(workspaceUid(request), workspaceRoles(request),
+                        DPUtil.parseString(param.get("path"))));
+    }
+
+    @RequestMapping("/workspace/stat")
+    @Permission("")
+    public String workspaceStatAction(@RequestBody Map<?, ?> param, HttpServletRequest request) throws Exception {
+        if (!sandboxProperties.isEnabled()) return SandboxAvailability.echo();
+        return ApiUtil.echoResult(0, null,
+                sandboxWorkspaceService.stat(workspaceUid(request), workspaceRoles(request),
+                        DPUtil.parseString(param.get("path"))));
+    }
+
+    @RequestMapping("/workspace/mkdir")
+    @Permission("")
+    public String workspaceMkdirAction(@RequestBody Map<?, ?> param, HttpServletRequest request) {
+        if (!sandboxProperties.isEnabled()) return SandboxAvailability.echo();
+        return ApiUtil.echoResult(0, null,
+                sandboxWorkspaceService.mkdir(workspaceUid(request), workspaceRoles(request),
+                        DPUtil.parseString(param.get("path"))));
+    }
+
+    @RequestMapping("/workspace/delete")
+    @Permission("")
+    public String workspaceDeleteAction(@RequestBody Map<?, ?> param, HttpServletRequest request) {
+        if (!sandboxProperties.isEnabled()) return SandboxAvailability.echo();
+        return ApiUtil.echoResult(0, null,
+                sandboxWorkspaceService.delete(workspaceUid(request), workspaceRoles(request),
+                        DPUtil.parseString(param.get("path"))));
+    }
+
+    @RequestMapping("/workspace/copy")
+    @Permission("")
+    public String workspaceCopyAction(@RequestBody Map<?, ?> param, HttpServletRequest request) {
+        if (!sandboxProperties.isEnabled()) return SandboxAvailability.echo();
+        return ApiUtil.echoResult(0, null,
+                sandboxWorkspaceService.copy(workspaceUid(request), workspaceRoles(request),
+                        DPUtil.parseString(param.get("from")), DPUtil.parseString(param.get("to")),
+                        DPUtil.parseBoolean(param.get("overwrite"))));
+    }
+
+    @RequestMapping("/workspace/move")
+    @Permission("")
+    public String workspaceMoveAction(@RequestBody Map<?, ?> param, HttpServletRequest request) {
+        if (!sandboxProperties.isEnabled()) return SandboxAvailability.echo();
+        return ApiUtil.echoResult(0, null,
+                sandboxWorkspaceService.move(workspaceUid(request), workspaceRoles(request),
+                        DPUtil.parseString(param.get("from")), DPUtil.parseString(param.get("to")),
+                        DPUtil.parseBoolean(param.get("overwrite"))));
+    }
+
+    @RequestMapping("/workspace/usage")
+    @Permission("")
+    public String workspaceUsageAction(HttpServletRequest request) {
+        if (!sandboxProperties.isEnabled()) return SandboxAvailability.echo();
+        return ApiUtil.echoResult(0, null,
+                sandboxWorkspaceService.usage(workspaceUid(request), workspaceRoles(request)));
+    }
+
+    /** 重启当前用户 runtime，并按当前角色重新解析共享技能挂载。 */
+    @RequestMapping("/workspace/restart")
+    @Permission("")
+    public String workspaceRestartAction(HttpServletRequest request) {
+        if (!sandboxProperties.isEnabled()) return SandboxAvailability.echo();
+        return ApiUtil.echoResult(0, null,
+                sandboxWorkspaceService.restart(workspaceUid(request), workspaceRoles(request)));
+    }
+
+    @PostMapping("/workspace/upload")
+    @Permission("")
+    public String workspaceUploadAction(@RequestPart("file") MultipartFile file,
+                                        @RequestParam String path,
+                                        HttpServletRequest request) throws Exception {
+        if (!sandboxProperties.isEnabled()) return SandboxAvailability.echo();
+        return ApiUtil.echoResult(0, null,
+                sandboxWorkspaceService.upload(workspaceUid(request), workspaceRoles(request), path, file));
+    }
+
+    @GetMapping("/workspace/download")
+    @Permission("")
+    public void workspaceDownloadAction(@RequestParam String path, HttpServletRequest request,
+                                        HttpServletResponse response) throws Exception {
+        if (!sandboxProperties.isEnabled()) {
+            SandboxAvailability.write(response);
+            return;
+        }
+        SandboxControlClient.SandboxDownload download =
+                sandboxWorkspaceService.download(workspaceUid(request), workspaceRoles(request), path);
+        response.setContentType(download.contentType());
+        if (!DPUtil.empty(download.contentDisposition())) {
+            response.setHeader("Content-Disposition", download.contentDisposition());
+        }
+        if (download.contentLength() >= 0) {
+            response.setHeader("Content-Length", String.valueOf(download.contentLength()));
+        }
+        try (InputStream input = download.stream()) {
+            input.transferTo(response.getOutputStream());
+        }
+    }
+
+    /**
+     * 将指定目录（含子目录）完整打包为 ZIP。目录树在写响应前读取并校验，
+     * 条目超限或读取被截断时返回正常错误，不生成缺文件的压缩包。
+     *
+     * 前端使用 POST /workspace/archive，避免 URL 中的 download 关键字被迅雷等
+     * 浏览器下载扩展拦截；保留旧 GET 地址以兼容已发布的客户端。
+     */
+    @GetMapping("/workspace/downloadDirectory")
+    @Permission("")
+    public void workspaceDownloadDirectoryAction(@RequestParam(defaultValue = "") String path,
+                                                 HttpServletRequest request,
+                                                 HttpServletResponse response) throws Exception {
+        writeWorkspaceDirectoryArchive(path, request, response);
+    }
+
+    @PostMapping("/workspace/archive")
+    @Permission("")
+    public void workspaceArchiveAction(@RequestBody Map<String, Object> param,
+                                       HttpServletRequest request,
+                                       HttpServletResponse response) throws Exception {
+        writeWorkspaceDirectoryArchive(DPUtil.parseString(param.get("path")), request, response);
+    }
+
+    protected void writeWorkspaceDirectoryArchive(String path,
+                                                  HttpServletRequest request,
+                                                  HttpServletResponse response) throws Exception {
+        if (!sandboxProperties.isEnabled()) {
+            SandboxAvailability.write(response);
+            return;
+        }
+        int uid = workspaceUid(request);
+        SandboxWorkspaceService.DirectoryArchive archive =
+                sandboxWorkspaceService.prepareDirectoryArchive(uid, workspaceRoles(request), path);
+        String filename = workspaceArchiveFilename(path);
+        String encodedName = URLEncoder.encode(filename, StandardCharsets.UTF_8).replace("+", "%20");
+        String fallbackName = filename.replaceAll("[^\\x20-\\x7E]", "_").replace("\"", "_");
+        response.setContentType("application/zip");
+        response.setHeader("Content-Disposition",
+                "attachment; filename=\"" + fallbackName + "\"; filename*=UTF-8''" + encodedName);
+        response.setHeader("Cache-Control", "no-store");
+        sandboxWorkspaceService.writeDirectoryArchive(uid, archive, response.getOutputStream());
+    }
+
+    protected String workspaceArchiveFilename(String path) {
+        String value = DPUtil.parseString(path).trim();
+        int index = value.lastIndexOf('/');
+        if (index >= 0) value = value.substring(index + 1);
+        return (DPUtil.empty(value) ? "个人空间" : value) + ".zip";
+    }
+
+    protected int workspaceUid(HttpServletRequest request) {
+        int uid = rbacService.uid(request);
+        if (uid < 1) throw new IllegalStateException("当前调用没有可用的用户身份");
+        return uid;
+    }
+
+    protected Set<Integer> workspaceRoles(HttpServletRequest request) {
+        com.fasterxml.jackson.databind.JsonNode identity = rbacService.identity(request);
+        if (null == identity || identity.isNull() || !identity.isObject()) return new LinkedHashSet<>();
+        return new LinkedHashSet<>(DPUtil.values(identity.at("/roles"), Integer.class, "id"));
+    }
+
     @RequestMapping("/invoke")
     @ApiKeyAuth
     @Permission("")
@@ -138,7 +323,16 @@ public class AgenticController extends PermitControllerBase {
         if (DPUtil.parseBoolean(param.get("stream"))) {
             return agenticService.invokeStream(param, request, response);
         }
-        return ApiUtil.echoResult(agenticService.invoke(param, request));
+        return ApiUtil.echoResult(agenticService.invokeSync(param, request));
+    }
+
+    /**
+     * 停止当前用户正在运行的流式编排。请求体：{ runId }，与 invoke 流式请求里的 runId 一致。
+     */
+    @RequestMapping("/stop")
+    @Permission("")
+    public String stopAction(@RequestBody Map<?, ?> param, HttpServletRequest request) {
+        return ApiUtil.echoResult(agenticService.stopStream(DPUtil.parseString(param.get("runId")), request));
     }
 
     /**
@@ -146,8 +340,8 @@ public class AgenticController extends PermitControllerBase {
      */
     @RequestMapping("/logList")
     @Permission("")
-    public String logListAction(@RequestBody Map<String, Object> param) {
-        ObjectNode result = agenticService.logSearch(param, DPUtil.buildMap("withUserInfo", true));
+    public String logListAction(@RequestBody Map<String, Object> param, HttpServletRequest request) {
+        ObjectNode result = agenticService.logSearch(param, DPUtil.buildMap("withUserInfo", true), request);
         return ApiUtil.echoResult(0, null, result);
     }
 
@@ -156,8 +350,8 @@ public class AgenticController extends PermitControllerBase {
      */
     @RequestMapping("/logInfo")
     @Permission("")
-    public String logInfoAction(@RequestBody Map<String, Object> param) {
-        ObjectNode info = agenticService.logInfo(DPUtil.parseInt(param.get("id")));
+    public String logInfoAction(@RequestBody Map<String, Object> param, HttpServletRequest request) {
+        ObjectNode info = agenticService.logInfo(DPUtil.parseInt(param.get("id")), request);
         if (null == info) return ApiUtil.echoResult(1404, "日志不存在", null);
         return ApiUtil.echoResult(0, null, info);
     }
@@ -167,9 +361,9 @@ public class AgenticController extends PermitControllerBase {
      */
     @RequestMapping("/logDelete")
     @Permission("delete")
-    public String logDeleteAction(@RequestBody Map<String, Object> param) {
+    public String logDeleteAction(@RequestBody Map<String, Object> param, HttpServletRequest request) {
         List<Integer> ids = DPUtil.parseIntList(param.get("ids"));
-        return ApiUtil.echoResult(agenticService.logRemove(ids));
+        return ApiUtil.echoResult(agenticService.logRemove(ids, request));
     }
 
     /**
@@ -177,8 +371,8 @@ public class AgenticController extends PermitControllerBase {
      */
     @RequestMapping("/chatList")
     @Permission("")
-    public String chatListAction(@RequestBody Map<String, Object> param) {
-        ObjectNode result = agenticService.chatSearch(param, DPUtil.buildMap("withUserInfo", true));
+    public String chatListAction(@RequestBody Map<String, Object> param, HttpServletRequest request) {
+        ObjectNode result = agenticService.chatSearch(param, DPUtil.buildMap("withUserInfo", true), request);
         return ApiUtil.echoResult(0, null, result);
     }
 
@@ -187,8 +381,8 @@ public class AgenticController extends PermitControllerBase {
      */
     @RequestMapping("/chatInfo")
     @Permission("")
-    public String chatInfoAction(@RequestBody Map<String, Object> param) {
-        ObjectNode info = agenticService.chatInfo(DPUtil.parseInt(param.get("id")));
+    public String chatInfoAction(@RequestBody Map<String, Object> param, HttpServletRequest request) {
+        ObjectNode info = agenticService.chatInfo(DPUtil.parseInt(param.get("id")), request);
         if (null == info) return ApiUtil.echoResult(1404, "会话不存在", null);
         return ApiUtil.echoResult(0, null, info);
     }
@@ -208,10 +402,10 @@ public class AgenticController extends PermitControllerBase {
      */
     @RequestMapping("/chatFeedback")
     @Permission("")
-    public String chatFeedbackAction(@RequestBody Map<String, Object> param) {
+    public String chatFeedbackAction(@RequestBody Map<String, Object> param, HttpServletRequest request) {
         AgenticDialog dialog = agenticService.chatFeedback(DPUtil.parseInt(param.get("id")),
                 DPUtil.parseString(param.get("emotion")), DPUtil.parseString(param.get("tag")),
-                DPUtil.parseString(param.get("content")));
+                DPUtil.parseString(param.get("content")), request);
         if (null == dialog) return ApiUtil.echoResult(1404, "消息不存在", null);
         ObjectNode data = DPUtil.objectNode();
         data.put("id", dialog.getId());
@@ -230,7 +424,7 @@ public class AgenticController extends PermitControllerBase {
      * 区间上限：整体 1 年；按小时的区间不超过 31 天
      */
     @RequestMapping("/statistic")
-    @Permission("")
+    @Permission("modify")
     public String statisticAction(@RequestBody(required = false) Map<String, Object> param) {
         return ApiUtil.echoResult(agenticService.statistic(null == param ? new HashMap<>() : param));
     }

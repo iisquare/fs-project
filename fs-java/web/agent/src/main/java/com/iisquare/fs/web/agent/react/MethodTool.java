@@ -152,7 +152,8 @@ public class MethodTool implements AgenticTool {
             }
         }
         Map<String, Object> result = toolMethodService.invoke(tool.getType(), tool.getUrl(), tool.getHeader(),
-                tool.getQuery(), tool.getContent(), tool.getPassSession(), method, finalArgs);
+                tool.getQuery(), tool.getContent(), tool.getPassSession(), method, finalArgs,
+                runtime.cancellation());
         if (0 != DPUtil.parseInt(result.get("code"))) {
             throw new IllegalStateException(DPUtil.parseString(result.get("message")));
         }

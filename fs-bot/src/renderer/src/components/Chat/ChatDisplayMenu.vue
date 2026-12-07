@@ -10,6 +10,8 @@ const props = withDefaults(
     triggerLabel?: string
     showReset?: boolean
     resetLabel?: string
+    showSearch?: boolean
+    searchShortcutLabel?: string
   }>(),
   {
     placement: 'bottom-end',
@@ -17,10 +19,12 @@ const props = withDefaults(
     label: '',
     triggerLabel: '换行设置',
     showReset: false,
-    resetLabel: '恢复默认设置'
+    resetLabel: '恢复默认设置',
+    showSearch: false,
+    searchShortcutLabel: ''
   }
 )
-const emit = defineEmits<{ reset: [] }>()
+const emit = defineEmits<{ reset: []; search: [] }>()
 
 const chatView = useChatViewStore()
 const visible = ref(false)
@@ -28,6 +32,10 @@ const menuPanelRef = ref<HTMLElement | null>(null)
 const submenuSide = ref<'left' | 'right'>('left')
 const tableModeLabel = computed(() => ('wrap' === chatView.tableMode ? '自动换行' : '不换行'))
 const codeModeLabel = computed(() => ('wrap' === chatView.codeMode ? '自动换行' : '不换行'))
+const searchShortcut = computed(
+  () =>
+    props.searchShortcutLabel || ('darwin' === window.electron.process.platform ? '⌘ F' : 'Ctrl F')
+)
 const menuLabel = computed(
   () => props.label || `正文格式设置：表格${tableModeLabel.value}，代码块${codeModeLabel.value}`
 )
@@ -51,6 +59,11 @@ function resetSettings(): void {
   chatView.setCodeMode('nowrap')
   emit('reset')
   close()
+}
+
+function openSearch(): void {
+  close()
+  emit('search')
 }
 
 function updateSubmenuSide(): void {
@@ -119,6 +132,38 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
         :aria-label="menuLabel"
         @keydown.esc.stop="close"
       >
+        <button
+          v-if="showSearch"
+          type="button"
+          class="chat-display-menu__row chat-display-menu__search"
+          role="menuitem"
+          @click="openSearch"
+          @keydown.enter.prevent="openSearch"
+          @keydown.space.prevent="openSearch"
+        >
+          <svg
+            class="chat-display-menu__icon"
+            viewBox="0 0 16 16"
+            width="15"
+            height="15"
+            aria-hidden="true"
+          >
+            <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.3" />
+            <path
+              d="m10.5 10.5 3 3"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.3"
+              stroke-linecap="round"
+            />
+          </svg>
+          <span class="chat-display-menu__copy">
+            <span>查找消息</span>
+            <small>定位当前对话中的关键词</small>
+          </span>
+          <kbd class="chat-display-menu__shortcut">{{ searchShortcut }}</kbd>
+        </button>
+
         <slot name="settings" />
 
         <div class="chat-display-menu__row" role="menuitem" tabindex="0" aria-haspopup="menu">
@@ -475,6 +520,28 @@ onBeforeUnmount(() => window.removeEventListener('resize', updateSubmenuSide))
   transition:
     color 0.16s,
     background-color 0.16s;
+}
+
+.chat-display-menu__search {
+  border: 0;
+  background: transparent;
+  color: var(--el-text-color-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-display-menu__shortcut {
+  flex: none;
+  padding: 2px 5px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  background: var(--el-fill-color-lighter);
+  color: var(--el-text-color-placeholder);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: nowrap;
 }
 
 .chat-display-menu__row:hover .chat-display-menu__icon,

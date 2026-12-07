@@ -3,6 +3,7 @@ package com.iisquare.fs.web.agent.core;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.web.agent.entity.ToolMethod;
 
 import java.util.List;
@@ -41,6 +42,7 @@ public class AgenticNodeContext {
         this.outputs = outputs;
         this.variables = variables;
         this.history = null == history ? runtime.array(null, "/") : history;
+        runtime.currentNodeData(this.data);
         // 标记当前节点：流式增量带上节点标识，前端可据此区分是哪个节点在输出
         runtime.currentNode(this.node.at("/id").asText(""));
     }
@@ -224,7 +226,7 @@ public class AgenticNodeContext {
     /* ------------------------------- 工具调用 ------------------------------- */
 
     public ArrayNode toolDefinitions(ObjectNode data) {
-        return toolService.definitions(data.at("/tools"));
+        return toolService.definitions(effectiveTools(data));
     }
 
     public Object invokeTool(ObjectNode data, String methodName, Map<String, Object> args) {
@@ -232,7 +234,59 @@ public class AgenticNodeContext {
     }
 
     public Object invokeTool(ObjectNode data, String methodName, Map<String, Object> args, String format) {
-        return toolService.invoke(runtime, data.at("/tools"), methodName, args, outputs, variables, format);
+        return toolService.invoke(runtime, invocationTools(data), methodName, args, outputs, variables, format);
+    }
+
+    /** 沙箱负责任意命令；共享技能提供独立的 function tool，二者可分别开关。 */
+    protected ArrayNode effectiveTools(ObjectNode data) {
+        return buildTools(data, false);
+    }
+
+    /**
+     * 执行工具清单保留已配置的沙箱能力，即使总开关关闭也不直接抛“工具不存在”。
+     * 平台会把不可用能力返回为统一业务码；定义清单仍由 effectiveTools 过滤，模型看不到工具定义。
+     */
+    protected ArrayNode invocationTools(ObjectNode data) {
+        return buildTools(data, true);
+    }
+
+    private ArrayNode buildTools(ObjectNode data, boolean includeUnavailableSandbox) {
+        JsonNode source = data.at("/tools");
+        ArrayNode result = DPUtil.arrayNode();
+        JsonNode legacySandbox = null;
+        for (JsonNode item : source) {
+            String kind = item.at("/kind").asText("method");
+            if ("sandbox".equals(kind)) {
+                if (null == legacySandbox) legacySandbox = item;
+                continue;
+            }
+            // 历史技能项不再直接进入工具清单，统一由共享技能工具按当前用户角色解析。
+            if ("skill".equals(kind)) continue;
+            result.add(item);
+        }
+        boolean sandboxEnabled = data.has("sandboxEnabled")
+                ? data.at("/sandboxEnabled").asBoolean(false) : null != legacySandbox;
+        if ((runtime.sandboxEnabled() || includeUnavailableSandbox) && sandboxEnabled) {
+            String name = data.at("/sandboxName").asText("");
+            if (DPUtil.empty(name) && null != legacySandbox) name = legacySandbox.at("/name").asText("");
+            if (DPUtil.empty(name)) name = "sandbox_exec";
+            ObjectNode sandbox = DPUtil.objectNode();
+            sandbox.put("kind", "sandbox");
+            sandbox.put("name", name);
+            sandbox.put("enabled", true);
+            result.add(sandbox);
+        }
+        if ((runtime.sandboxEnabled() || includeUnavailableSandbox)
+                && data.at("/skillEnabled").asBoolean(false)) {
+            String name = data.at("/skillName").asText("");
+            if (DPUtil.empty(name)) name = "shared_skill";
+            ObjectNode skill = DPUtil.objectNode();
+            skill.put("kind", "shared_skill");
+            skill.put("name", name);
+            skill.put("enabled", true);
+            result.add(skill);
+        }
+        return result;
     }
 
     public Map<String, Object> parseArguments(String text) {

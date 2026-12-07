@@ -195,6 +195,8 @@ const AgenticUtil = {
     }
     row.maxRounds = event?.maxRounds ?? row.maxRounds
     row.state = event?.state ?? row.state
+    if (null != event?.content) row.content = event.content
+    if (null != event?.reasoning) row.reasoning = event.reasoning
     const call = event?.call
     if (!call?.id) return
     const exist = row.calls.find((item: any) => item.id === call.id)

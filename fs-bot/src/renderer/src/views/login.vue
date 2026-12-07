@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, onMounted, nextTick } from 'vue'
+import { computed, ref, watch, onMounted, nextTick } from 'vue'
 import type { FormInstance } from 'element-plus'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import UserApi from '@renderer/api/UserApi'
@@ -14,7 +14,7 @@ import { useRouter, useRoute } from 'vue-router'
 import ApiUtil from '@renderer/utils/ApiUtil'
 import Config from '@renderer/core/Config'
 import { page } from '@renderer/router/config'
-import { errorMessage, networkErrorMessage } from '@renderer/utils/ErrorUtil'
+import { errorMessage, isNetworkError, networkErrorMessage } from '@renderer/utils/ErrorUtil'
 
 const user = useUserStore()
 const appLoading = useLoadingStore()
@@ -27,6 +27,18 @@ const formRef = ref<FormInstance>()
 const serialInputRef = ref<any>(null)
 const captchaError = ref('')
 const submitError = ref('')
+const submitNetworkError = ref(false)
+const captchaNetworkError = ref(false)
+const sessionNetworkMessage = '登录状态校验失败：网络连接异常，请重新加载页面后重试'
+const feedbackError = computed(
+  () =>
+    submitError.value ||
+    captchaError.value ||
+    (user.sessionNetworkError ? sessionNetworkMessage : '')
+)
+const canReloadAfterNetworkError = computed(
+  () => submitNetworkError.value || captchaNetworkError.value || user.sessionNetworkError
+)
 
 const form: any = ref({})
 
@@ -62,6 +74,7 @@ async function removeFromHistory(serial: string) {
 
 const handleSubmit = () => {
   submitError.value = ''
+  submitNetworkError.value = false
   formRef.value?.validate(async (valid) => {
     if (!valid || loading.value) return
     loading.value = true
@@ -73,18 +86,25 @@ const handleSubmit = () => {
       redirect()
     } catch (error) {
       loading.value = false
+      submitNetworkError.value = isNetworkError(error)
       submitError.value = networkErrorMessage(error, '登录失败')
       captchRef.value?.reload()
     }
   })
 }
 
+function reloadPage(): void {
+  window.location.reload()
+}
+
 function handleCaptchaError(message: string): void {
   captchaError.value = message
+  captchaNetworkError.value = isNetworkError(message)
 }
 
 function handleCaptchaSuccess(): void {
   captchaError.value = ''
+  captchaNetworkError.value = false
 }
 
 /** watch 与登录成功回调都可能触发跳转：同一时间只走一次窗口切换 */
@@ -244,26 +264,47 @@ const openForgot = () => {
             <el-form-item class="login-submit">
               <el-button
                 type="primary"
-                :loading="loading || !user.ready"
+                :loading="loading || (!user.ready && !user.sessionNetworkError)"
+                :disabled="!user.ready"
                 class="login-button"
                 @click="handleSubmit"
               >
-                {{ user.ready ? '登录' : '正在初始化...' }}
+                {{
+                  loading
+                    ? '登录中...'
+                    : user.ready
+                      ? '登录'
+                      : user.sessionNetworkError
+                        ? '等待网络恢复'
+                        : '正在初始化...'
+                }}
               </el-button>
             </el-form-item>
             <div
               class="login-feedback"
-              :class="{ 'is-error': !!submitError, 'is-warning': !submitError && !!captchaError }"
+              :class="{
+                'is-error': !!submitError,
+                'is-warning': !submitError && !!feedbackError
+              }"
               role="status"
               aria-live="polite"
             >
-              <template v-if="submitError">
+              <template v-if="feedbackError">
                 <span class="login-feedback__mark" aria-hidden="true">!</span>
-                <span class="login-feedback__text" :title="submitError">{{ submitError }}</span>
-              </template>
-              <template v-else-if="captchaError">
-                <span class="login-feedback__mark" aria-hidden="true">!</span>
-                <span class="login-feedback__text" :title="captchaError">{{ captchaError }}</span>
+                <span class="login-feedback__text" :title="feedbackError">
+                  {{ feedbackError }}
+                </span>
+                <button
+                  v-if="canReloadAfterNetworkError"
+                  type="button"
+                  class="login-feedback__retry"
+                  title="重新加载当前页面"
+                  aria-label="重新加载当前页面"
+                  @click="reloadPage"
+                  @keyup.enter.stop
+                >
+                  重新加载
+                </button>
               </template>
             </div>
             <el-form-item class="login-ctl">
@@ -488,11 +529,38 @@ const openForgot = () => {
 }
 
 .login-feedback__text {
+  flex: 1;
   min-width: 0;
   overflow: hidden;
   color: var(--el-text-color-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.login-feedback__retry {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  color: var(--el-color-primary);
+  font: inherit;
+  font-weight: 500;
+  line-height: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  background: color-mix(in srgb, var(--el-color-primary) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--el-color-primary) 45%, transparent);
+  border-radius: 999px;
+
+  &:hover {
+    background: color-mix(in srgb, var(--el-color-primary) 14%, transparent);
+  }
+
+  &:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--el-color-primary) 45%, transparent);
+    outline-offset: 2px;
+  }
 }
 
 .login-ctl {

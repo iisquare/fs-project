@@ -1,5 +1,6 @@
-import './assets/main.scss'
 import 'element-plus/dist/index.css'
+import 'element-plus/theme-chalk/dark/css-vars.css'
+import './assets/main.scss'
 
 import { createApp, nextTick } from 'vue'
 import { createPinia } from 'pinia'
@@ -8,6 +9,7 @@ import App from './App.vue'
 import router from './router'
 import { page } from './router/config'
 import { useLoadingStore } from './stores/loading'
+import { useThemeStore } from './stores/theme'
 import { useUpdateStore } from './stores/update'
 
 const app = createApp(App)
@@ -17,6 +19,11 @@ const standaloneDetail =
   window.location.hash.startsWith('#/message-preview')
 
 app.use(pinia)
+
+// 首帧先按 nativeTheme 已经解析出的外观着色，再从主进程回读持久化模式。
+void useThemeStore(pinia)
+  .initialize()
+  .catch((error) => console.error('[Theme] Failed to initialize:', error))
 
 /**
  * 把文件拖进窗口时，浏览器默认会让窗口直接跳到那个文件（file://），整个界面就此丢掉。

@@ -9,6 +9,7 @@ import com.iisquare.fs.base.jpa.helper.SpecificationHelper;
 import com.iisquare.fs.base.jpa.mvc.JPAServiceBase;
 import com.iisquare.fs.web.agent.dao.ToolDao;
 import com.iisquare.fs.web.agent.dao.ToolMethodDao;
+import com.iisquare.fs.web.agent.core.AgenticCancellation;
 import com.iisquare.fs.web.agent.entity.Tool;
 import com.iisquare.fs.web.agent.entity.ToolMethod;
 import com.iisquare.fs.web.agent.mcp.McpHttpClient;
@@ -39,6 +40,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 工具方法：由工具配置解析而来，落库缓存，供页面展示、编排引用与运行调用。
@@ -443,6 +445,13 @@ public class ToolMethodService extends JPAServiceBase {
      */
     public Map<String, Object> invoke(String type, String url, String header, String query, String content,
                                       Integer passSession, ToolMethod method, Map<String, Object> args) {
+        return invoke(type, url, header, query, content, passSession, method, args, null);
+    }
+
+    /** 编排运行时调用：额外接收本轮取消标识，HTTP 工具可随停止立即断开。 */
+    public Map<String, Object> invoke(String type, String url, String header, String query, String content,
+                                      Integer passSession, ToolMethod method, Map<String, Object> args,
+                                      AgenticCancellation cancellation) {
         Tool tool = new Tool();
         tool.setId(0);
         tool.setType(type);
@@ -451,7 +460,8 @@ public class ToolMethodService extends JPAServiceBase {
         tool.setQuery(query);
         tool.setContent(content);
         tool.setPassSession(null != passSession && passSession == 1 ? 1 : 0);
-        return "mcp".equals(type) ? callMcp(tool, method, args) : callSchema(tool, method, args);
+        return "mcp".equals(type) ? callMcp(tool, method, args, cancellation)
+                : callSchema(tool, method, args, cancellation);
     }
 
     /** 方法清单：支持单个 id 或批量 ids（设计器一次拉多个工具的方法） */
@@ -610,6 +620,11 @@ public class ToolMethodService extends JPAServiceBase {
     }
 
     protected Map<String, Object> callMcp(Tool tool, ToolMethod method, Map<String, Object> args) {
+        return callMcp(tool, method, args, null);
+    }
+
+    protected Map<String, Object> callMcp(Tool tool, ToolMethod method, Map<String, Object> args,
+                                          AgenticCancellation cancellation) {
         Map<String, String> headers = stringMap(tool.getHeader());
         String url;
         try {
@@ -622,6 +637,7 @@ public class ToolMethodService extends JPAServiceBase {
         Map<String, String> callHeaders = toolSessionSupport.headers(headers, passSession);
         Map<?, ?> request = DPUtil.buildMap("method", "tools/call", "url", url,
                 "header", headers, "body", DPUtil.buildMap("name", method.getOriginName(), "arguments", args));
+        if (null != cancellation) cancellation.check();
         // 与同步同一套客户端：SSE 端点与流式 HTTP 端点都能调用
         try (McpHttpClient client = new McpHttpClient(url, callHeaders, mcpConnectTimeout, mcpReadTimeout)) {
             client.initialize();
@@ -639,6 +655,7 @@ public class ToolMethodService extends JPAServiceBase {
             }
             return ApiUtil.result(0, null, data);
         } catch (Exception e) {
+            if (null != cancellation) cancellation.check();
             // 连接、鉴权、地址等底层细节只写日志；回给模型的保持稳定、可读
             String message = "调用 MCP 方法失败，请检查服务地址、鉴权配置或稍后重试";
             logger.warn("MCP tool call failed: url={}, method={}", url, method.getOriginName(), e);
@@ -664,6 +681,11 @@ public class ToolMethodService extends JPAServiceBase {
     }
 
     protected Map<String, Object> callSchema(Tool tool, ToolMethod method, Map<String, Object> args) {
+        return callSchema(tool, method, args, null);
+    }
+
+    protected Map<String, Object> callSchema(Tool tool, ToolMethod method, Map<String, Object> args,
+                                             AgenticCancellation cancellation) {
         Map<String, Object> invoke = map(method.getInvoke());
         String server = DPUtil.parseString(invoke.get("server"));
         if (DPUtil.empty(server)) server = DPUtil.parseString(tool.getUrl());
@@ -735,9 +757,17 @@ public class ToolMethodService extends JPAServiceBase {
         Map<String, String> callHeaders = toolSessionSupport.headers(headers, passSession);
         Map<?, ?> request = DPUtil.buildMap("method", verb, "url", url, "query", query, "header", headers, "body", body);
         HttpURLConnection conn = null;
+        AtomicReference<HttpURLConnection> active = new AtomicReference<>();
+        Runnable release = null == cancellation ? () -> {} : cancellation.register(() -> {
+            HttpURLConnection target = active.get();
+            if (null != target) target.disconnect();
+        });
         try {
+            if (null != cancellation) cancellation.check();
             boolean withBody = !("GET".equals(verb) || "DELETE".equals(verb));
             conn = (HttpURLConnection) new URL(HttpUtil.buildUrlWithQueryString(url, query)).openConnection();
+            active.set(conn);
+            if (null != cancellation) cancellation.check();
             conn.setRequestMethod(verb);
             // 工具调用超时按配置走：默认连接 10s、读取 60s（原为 30s / 300s，太长的等待会让整轮对话卡住）
             conn.setConnectTimeout(toolConnectTimeout);
@@ -761,6 +791,7 @@ public class ToolMethodService extends JPAServiceBase {
             int status = conn.getResponseCode();
             InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
             String response = null == stream ? "" : new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+            if (null != cancellation) cancellation.check();
             Map<String, Object> responseHeaders = new LinkedHashMap<>();
             conn.getHeaderFields().forEach((key, values) -> {
                 if (null != key && null != values) responseHeaders.put(key, DPUtil.implode(", ", values));
@@ -768,11 +799,14 @@ public class ToolMethodService extends JPAServiceBase {
             return ApiUtil.result(0, null, DPUtil.buildMap("success", status < 400, "status", status,
                     "request", request, "header", responseHeaders, "response", response));
         } catch (Exception e) {
+            if (null != cancellation) cancellation.check();
             String message = "调用工具失败，请检查服务地址、鉴权配置或稍后重试";
             logger.warn("Tool schema call failed: url={}, method={}", url, verb, e);
             return ApiUtil.result(0, null, DPUtil.buildMap("success", false, "request", request,
                     "error", message, "response", message));
         } finally {
+            active.set(null);
+            release.run();
             if (null != conn) conn.disconnect();
         }
     }

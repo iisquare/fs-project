@@ -82,6 +82,16 @@ export const useConversationStore = defineStore('conversation', () => {
    * 这样旧子 Agent 不会在下一次主对话都结束时仍占着“等待用户 / 正在处理”。
    */
   async function settleAndDrain(conversationId: string): Promise<void> {
+    // 只在一轮真正完成、并且这次收尾后没有继续排队时才提示。
+    // 排队消息会紧接着把会话重新置为运行中，不能让任务栏先闪一下又继续生成。
+    const chat = useChatStore()
+    const completedSession = chat.find(conversationId)
+    const completedReplyId = completedSession?.leafId ?? ''
+    const completedReply = completedSession?.messages.find(
+      (message) => message.id === completedReplyId
+    )
+    const completed = 'assistant' === completedReply?.role && 'done' === completedReply?.status
+
     await useAgentStore()
       .settleWaiting(conversationId)
       .catch((error) => {
@@ -90,6 +100,11 @@ export const useConversationStore = defineStore('conversation', () => {
     await drain(conversationId).catch((error) => {
       console.error('Queued send failed:', error)
     })
+
+    const current = chat.find(conversationId)
+    if (completed && current && !current.running && current.leafId === completedReplyId) {
+      window.ipc.notifyReplyCompleted(conversationId)
+    }
   }
 
   /** 列表按最后一条消息的时间倒序：时间相同（同一毫秒）时保持原有先后 */

@@ -12,10 +12,12 @@ import com.iisquare.fs.web.core.rbac.DefaultRbacService;
 import com.iisquare.fs.web.agent.dao.SkillDao;
 import com.iisquare.fs.web.agent.entity.Skill;
 import com.iisquare.fs.web.agent.mvc.Configuration;
+import com.iisquare.fs.web.agent.dao.SharedSkillDao;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.LinkedHashMap;
 import java.util.Collections;
@@ -31,6 +33,8 @@ public class SkillService extends JPAServiceBase {
     SkillDao skillDao;
     @Autowired
     SkillVersionService versionService;
+    @Autowired
+    SharedSkillDao sharedSkillDao;
     @Autowired
     DefaultRbacService rbacService;
     @Autowired
@@ -156,16 +160,19 @@ public class SkillService extends JPAServiceBase {
      */
     public boolean authorized(Skill info, HttpServletRequest request) {
         if (null == info) return false;
+        // 未配置授权角色表示不限制，所有登录用户都可使用。
+        if (DPUtil.empty(info.getRoleIds())) return true;
         Set<Integer> allowed = new LinkedHashSet<>(DPUtil.parseIntList(info.getRoleIds()));
-        if (allowed.isEmpty()) return true;
         Set<Integer> mine = rbacService.roleIds(request);
-        return !Collections.disjoint(allowed, mine);
+        return !allowed.isEmpty() && !Collections.disjoint(allowed, mine);
     }
 
+    @Transactional
     public Map<String, Object> remove(List<Integer> ids) {
         if (null == ids || ids.isEmpty()) return ApiUtil.result(0, null, 0);
         try {
             for (Skill skill : skillDao.findAllById(ids)) {
+                sharedSkillDao.deleteBySkillId(skill.getId());
                 versionService.deleteBySkillId(skill.getId());
             }
         } catch (Exception e) {

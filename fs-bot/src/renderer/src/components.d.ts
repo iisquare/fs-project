@@ -25,6 +25,7 @@ declare module 'vue' {
     ChatMessage: typeof import('./components/Chat/ChatMessage.vue')['default']
     ContextRing: typeof import('./components/Chat/ContextRing.vue')['default']
     ConversationFiles: typeof import('./components/Chat/ConversationFiles.vue')['default']
+    ConversationSearch: typeof import('./components/Chat/ConversationSearch.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElAutocomplete: typeof import('element-plus/es')['ElAutocomplete']
     ElAvatar: typeof import('element-plus/es')['ElAvatar']

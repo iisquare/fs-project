@@ -121,6 +121,11 @@ const LLMOptions = () => {
     thinkEffort: 'medium',
     // AGENT 策略：无 / ReAct / FunctionCalling
     agentStrategy: 'none',
+    // 沙箱与技能是节点级唯一能力；开关关闭时保留对应配置，但不生成模型工具
+    sandboxEnabled: false,
+    sandboxName: 'sandbox_exec',
+    skillEnabled: false,
+    skillName: 'shared_skill',
     // ReAct 的迭代次数（一批）：模型返回工具调用就执行并回填上下文继续推理，直到给出非工具调用的回复；
     // 跑满一批仍在请求工具就自动接续下一批（接续点补一条「提防无效轮转」的提醒，只保留最新一条）；
     // FunctionCalling 只执行一轮

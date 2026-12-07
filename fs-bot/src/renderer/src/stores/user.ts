@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import ApiUtil from '@renderer/utils/ApiUtil'
+import { isNetworkError } from '@renderer/utils/ErrorUtil'
 import UserApi from '@renderer/api/UserApi'
 import Db from '@renderer/core/Db'
 
@@ -34,15 +35,23 @@ export const useUserStore = defineStore('user', () => {
 
   const ready = ref(false)
   const info = ref<UserInfo>(Object.assign({}, USER_DEFAULT_STATE))
+  const sessionNetworkError = ref(false)
 
   const reload = async (): Promise<void> => {
+    sessionNetworkError.value = false
     Object.assign(info.value, { token: localStorage.getItem(STORAGE_KEY) || '' })
     if (info.value.token) {
       let result: unknown
       try {
         result = await UserApi.info()
-      } catch {
-        await reset(null, false)
+      } catch (error) {
+        if (isNetworkError(error)) {
+          // 网络恢复后重载页面仍可继续校验原令牌，不因一次断网直接丢掉登录态。
+          sessionNetworkError.value = true
+          ready.value = false
+        } else {
+          await reset(null, true)
+        }
         return
       }
       await reset(ApiUtil.data(result), true)
@@ -72,6 +81,7 @@ export const useUserStore = defineStore('user', () => {
       localStorage.removeItem(STORAGE_KEY)
     }
     ready.value = isReady
+    sessionNetworkError.value = false
   }
 
   const restoreSession = async (): Promise<void> => {
@@ -90,7 +100,11 @@ export const useUserStore = defineStore('user', () => {
         }, RESTORE_TIMEOUT)
       })
     ])
-    if (timedOut) console.warn('[UserStore] Session restore timed out')
+    if (timedOut) {
+      sessionNetworkError.value = true
+      ready.value = false
+      console.warn('[UserStore] Session restore timed out')
+    }
   }
 
   /** 路由多次导航会重复调用：同一份登录态只还原一次 */
@@ -104,5 +118,14 @@ export const useUserStore = defineStore('user', () => {
     return info.value.id > 0 && info.value.token !== ''
   }
 
-  return { ready, info, reload, reset, initialize, isLogined, USER_DEFAULT_STATE }
+  return {
+    ready,
+    info,
+    sessionNetworkError,
+    reload,
+    reset,
+    initialize,
+    isLogined,
+    USER_DEFAULT_STATE
+  }
 })

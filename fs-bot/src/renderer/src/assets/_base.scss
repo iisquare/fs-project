@@ -52,6 +52,33 @@ html {
   background: var(--el-bg-color-page);
 }
 
+html.dark {
+  color-scheme: dark;
+  /* 蓝灰层级：页面、卡片、弹层依次抬升，避免纯黑背景与控件边界形成生硬切口。 */
+  --el-bg-color-page: #0f1115;
+  --el-bg-color: #171a21;
+  --el-bg-color-overlay: #1d212a;
+  --el-text-color-primary: #e7eaf0;
+  --el-text-color-regular: #c4cad4;
+  --el-text-color-secondary: #98a0ad;
+  --el-text-color-placeholder: #7d8694;
+  --el-text-color-disabled: #626b78;
+  --el-border-color-darker: #596273;
+  --el-border-color-dark: #4c5564;
+  --el-border-color: #3b4350;
+  --el-border-color-light: #323944;
+  --el-border-color-lighter: #2a303a;
+  --el-border-color-extra-light: #242a33;
+  --el-fill-color-darker: #3d4552;
+  --el-fill-color-dark: #343b47;
+  --el-fill-color: #2b313b;
+  --el-fill-color-light: #242a33;
+  --el-fill-color-lighter: #1d222a;
+  --el-fill-color-extra-light: #1a1e25;
+  --el-fill-color-blank: #171a21;
+  --el-box-shadow-light: 0 8px 28px rgb(0 0 0 / 28%);
+}
+
 body {
   min-height: 100vh;
   color: var(--el-text-color-primary);
@@ -73,6 +100,28 @@ body {
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html.theme-transition,
+  html.theme-transition body,
+  html.theme-transition *,
+  html.theme-transition *::before,
+  html.theme-transition *::after {
+    transition-property:
+      background-color, border-color, color, fill, stroke, box-shadow, outline-color !important;
+    transition-duration: 180ms !important;
+    transition-timing-function: ease !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.theme-transition,
+  html.theme-transition *,
+  html.theme-transition *::before,
+  html.theme-transition *::after {
+    transition: none !important;
+  }
 }
 
 .drag-region {

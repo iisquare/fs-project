@@ -21,8 +21,10 @@ import com.iisquare.fs.web.agent.entity.Tool;
 import com.iisquare.fs.web.agent.entity.ToolMethod;
 import com.iisquare.fs.web.agent.core.AgentGatewayAuth;
 import com.iisquare.fs.web.agent.core.AgentInvocation;
+import com.iisquare.fs.web.agent.core.AgenticCancellation;
 import com.iisquare.fs.web.agent.mapper.AgenticStatisticMapper;
 import com.iisquare.fs.web.agent.mvc.Configuration;
+import com.iisquare.fs.web.agent.sandbox.SandboxProperties;
 import com.iisquare.fs.web.agent.storage.AgentStorage;
 import com.iisquare.fs.web.core.rbac.DefaultRbacService;
 import com.iisquare.fs.web.core.rpc.FileRpc;
@@ -48,6 +50,10 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -102,6 +108,10 @@ public class AgenticService extends JPAServiceBase {
     AIService aiService;
     @Autowired
     AgentStorage storage;
+    @Autowired
+    SharedSkillService sharedSkillService;
+    @Autowired(required = false)
+    SandboxProperties sandboxProperties;
 
     /** 编排工具（子编排）允许的最大嵌套层数：防止 A→B→A 这类相互调用无限嵌套 */
     private static final int MAX_NESTED_DEPTH = 5;
@@ -110,6 +120,23 @@ public class AgenticService extends JPAServiceBase {
      * 用线程局部变量计数，超限直接报错而不是把线程/栈耗尽
      */
     private final ThreadLocal<Integer> nestedDepthThread = ThreadLocal.withInitial(() -> 0);
+
+    /** 正在运行的 SSE 编排：按「用户 + 本轮标识」登记，停止接口只允许结束自己的运行。 */
+    private final ConcurrentMap<String, ActiveStream> activeStreams = new ConcurrentHashMap<>();
+
+    private static final class ActiveStream {
+        final String runId;
+        final int uid;
+        final AgenticCancellation cancellation = new AgenticCancellation();
+        final CountDownLatch completed = new CountDownLatch(1);
+        volatile Thread worker;
+        volatile SsePlainEmitter emitter;
+
+        ActiveStream(String runId, int uid) {
+            this.runId = runId;
+            this.uid = uid;
+        }
+    }
 
     /**
      * 调试运行的文件上传：走文件服务存储，返回文件标识、原始名称、类型、后缀与大小，
@@ -261,6 +288,8 @@ public class AgenticService extends JPAServiceBase {
                 cb.equal(root.get("status"), 1),
                 cb.greaterThan(root.get("publishedVersion"), 0)), Sort.by(Sort.Order.desc("sort"), Sort.Order.desc("id")));
         ArrayNode items = DPUtil.arrayNode();
+        ArrayNode dialogSkills = sandboxEnabled()
+                ? sharedSkillService.authorizedRows(mine) : DPUtil.arrayNode();
         for (Agentic info : rows) {
             Set<Integer> allowed = new LinkedHashSet<>(DPUtil.parseIntList(info.getRoleIds()));
             if (!allowed.isEmpty() && Collections.disjoint(allowed, mine)) continue;
@@ -275,12 +304,31 @@ public class AgenticService extends JPAServiceBase {
             item.set("start", publishedStart(info));
             item.put("description", DPUtil.parseString(info.getDescription()));
             item.set("tags", parseArray(info.getTags()));
+            item.set("skills", sandboxEnabled() && publishedSkillsEnabled(info.getPublishedContent())
+                    ? dialogSkills.deepCopy() : DPUtil.arrayNode());
             item.put("publishedVersion", null == info.getPublishedVersion() ? 0 : info.getPublishedVersion());
             item.set("roleIds", DPUtil.toJSON(DPUtil.parseIntList(info.getRoleIds())));
         }
         ObjectNode result = DPUtil.objectNode();
         result.set("rows", items);
         return ApiUtil.result(0, null, result);
+    }
+
+    /** 发布内容里至少有一个 LLM 节点允许使用共享技能时，对话页才展示 @ 技能候选。 */
+    protected boolean publishedSkillsEnabled(String publishedContent) {
+        JsonNode content = DPUtil.parseJSON(DPUtil.parseString(publishedContent));
+        if (null == content || !content.isObject()) return false;
+        for (JsonNode cell : content.at("/cells")) {
+            JsonNode data = cell.at("/data");
+            if ("LLM".equals(data.at("/type").asText(""))
+                    && data.at("/skillEnabled").asBoolean(false)) return true;
+        }
+        return false;
+    }
+
+    /** 沙箱总开关；直接构造服务的旧单元测试没有注入配置时保持原有行为。 */
+    protected boolean sandboxEnabled() {
+        return null == sandboxProperties || sandboxProperties.isEnabled();
     }
 
     /**
@@ -395,6 +443,10 @@ public class AgenticService extends JPAServiceBase {
             JsonNode data = cell.at("/data");
             if (!"LLM".equals(data.at("/type").asText())) continue;
             if ("none".equalsIgnoreCase(data.at("/agentStrategy").asText("none"))) continue;
+            if (sandboxEnabled() && data.at("/sandboxEnabled").asBoolean(false)
+                    && DPUtil.empty(data.at("/sandboxName").asText(""))) {
+                errors.add("启用沙箱命令时必须填写函数名");
+            }
             for (JsonNode row : data.at("/tools")) {
                 if (row.at("/enabled").isBoolean() && !row.at("/enabled").asBoolean()) continue;
                 String kind = row.at("/kind").asText("method");
@@ -404,7 +456,8 @@ public class AgenticService extends JPAServiceBase {
                 } else if ("agentic".equals(kind)) {
                     int id = row.at("/agenticId").asInt(0);
                     if (id > 0) agenticIds.add(id);
-                } else if (!"theme".equals(kind) && !"ontology".equals(kind)) {
+                } else if (!"theme".equals(kind) && !"ontology".equals(kind)
+                        && !"sandbox".equals(kind) && !"skill".equals(kind)) {
                     int id = row.at("/toolId").asInt(0);
                     if (id > 0) toolIds.add(id);
                 }
@@ -420,7 +473,6 @@ public class AgenticService extends JPAServiceBase {
         for (Knowledge knowledge : knowledgeService.infos(knowledgeIds)) knowledges.put(knowledge.getId(), knowledge);
         Map<Integer, Agentic> agentics = new LinkedHashMap<>();
         for (Agentic target : infos(agenticIds)) agentics.put(target.getId(), target);
-
         for (JsonNode cell : content.at("/cells")) {
             JsonNode data = cell.at("/data");
             if (!"LLM".equals(data.at("/type").asText())) continue;
@@ -430,14 +482,24 @@ public class AgenticService extends JPAServiceBase {
                 if (row.at("/enabled").isBoolean() && !row.at("/enabled").asBoolean()) continue;
                 // 内置工具：知识库与编排应用同样按 function calling 暴露给模型
                 String toolKind = row.at("/kind").asText("method");
+                if ("skill".equals(toolKind)) continue;
+                if (!sandboxEnabled() && "sandbox".equals(toolKind)) continue;
                 if ("knowledge".equals(toolKind) || "agentic".equals(toolKind)
-                        || "theme".equals(toolKind) || "ontology".equals(toolKind)) {
+                        || "theme".equals(toolKind) || "ontology".equals(toolKind)
+                        || "sandbox".equals(toolKind)) {
                     boolean knowledge = "knowledge".equals(toolKind);
                     boolean theme = "theme".equals(toolKind);
                     boolean ontology = "ontology".equals(toolKind);
-                    String label = knowledge ? "知识库" : (theme ? "数据主题" : (ontology ? "本体" : "编排应用"));
+                    boolean sandbox = "sandbox".equals(toolKind);
+                    String label = knowledge ? "知识库"
+                            : (theme ? "数据主题"
+                            : (ontology ? "本体"
+                            : (sandbox ? "沙箱命令" : "编排应用")));
                     if (DPUtil.empty(row.at("/name").asText(""))) {
                         errors.add("存在未配置函数名的" + label + "工具");
+                        continue;
+                    }
+                    if (sandbox) {
                         continue;
                     }
                     if (knowledge) {
@@ -691,8 +753,18 @@ public class AgenticService extends JPAServiceBase {
         // BI 侧（数据主题 / 数据集查询）据此替换与登录用户相关的变量
         ServletRequestAttributes attributes = new ServletRequestAttributes(request, response);
         SsePlainEmitter emitter = new SsePlainEmitter(request, response, 0L);
+        int uid = rbacService.uid(request);
+        String runId = runId(param);
+        ActiveStream active = new ActiveStream(runId, uid);
+        active.emitter = emitter;
+        String key = streamKey(uid, runId);
+        if (null != activeStreams.putIfAbsent(key, active)) {
+            throw new IllegalStateException("本轮运行标识已被占用：" + runId);
+        }
         return emitter.async(() -> {
             RequestContextHolder.setRequestAttributes(attributes);
+            active.worker = Thread.currentThread();
+            agenticRunner.cancellation(active.cancellation);
             // 注意：流式回调必须在执行线程上设置（运行时按线程保存），否则增量推不出去
             agenticRunner.streamSink(chunk -> emitter.data(DPUtil.stringify(streamMessage("delta", chunk))));
             // 节点执行进度同样实时推送：前端把流程图上的节点与连线按执行状态着色
@@ -720,9 +792,76 @@ public class AgenticService extends JPAServiceBase {
                 agenticRunner.streamSink(null);
                 agenticRunner.stepSink(null);
                 agenticRunner.roundSink(null);
+                agenticRunner.cancellation(null);
+                active.worker = null;
+                activeStreams.remove(key, active);
+                active.completed.countDown();
                 RequestContextHolder.resetRequestAttributes();
             }
         });
+    }
+
+    /**
+     * 一次性外部调用的可停止包装：SSE 不可用时页面会退回 /invoke，此时没有流可断，
+     * 但仍按同一 runId 登记，停止接口可以取消模型请求与当前执行线程。
+     */
+    public Map<String, Object> invokeSync(Map<?, ?> param, HttpServletRequest request) {
+        String value = DPUtil.trim(DPUtil.parseString(param.get("runId")));
+        if (DPUtil.empty(value) || !TRACE_ID_PATTERN.matcher(value).matches()) return invoke(param, request);
+        int uid = rbacService.uid(request);
+        ActiveStream active = new ActiveStream(value, uid);
+        String key = streamKey(uid, value);
+        if (null != activeStreams.putIfAbsent(key, active)) {
+            return ApiUtil.result(1409, "本轮运行标识已被占用", value);
+        }
+        active.worker = Thread.currentThread();
+        agenticRunner.cancellation(active.cancellation);
+        try {
+            return invoke(param, request);
+        } finally {
+            agenticRunner.cancellation(null);
+            active.worker = null;
+            activeStreams.remove(key, active);
+            active.completed.countDown();
+        }
+    }
+
+    /**
+     * 停止一轮流式编排。运行标识由前端随 SSE 请求下发；这里只允许当前用户停止自己的运行。
+     * 重复停止或本轮已经结束时返回 stopped=0，前端仍可安全收尾。
+     */
+    public Map<String, Object> stopStream(String runId, HttpServletRequest request) {
+        String value = DPUtil.trim(DPUtil.parseString(runId));
+        int uid = rbacService.uid(request);
+        ActiveStream active = DPUtil.empty(value) ? null : activeStreams.get(streamKey(uid, value));
+        boolean completed = false;
+        if (null != active) {
+            active.cancellation.stop();
+            Thread worker = active.worker;
+            if (null != worker && worker != Thread.currentThread()) worker.interrupt();
+            SsePlainEmitter emitter = active.emitter;
+            if (null != emitter) emitter.abort();
+            try {
+                // 等本轮退出并完成消息 / 日志落库后再返回，避免用户马上发下一轮时与旧请求并发写同一会话。
+                completed = active.completed.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        return ApiUtil.result(0, null, DPUtil.buildMap(
+                "runId", value,
+                "stopped", null == active ? 0 : 1,
+                "completed", completed));
+    }
+
+    protected String streamKey(int uid, String runId) {
+        return uid + ":" + runId;
+    }
+
+    protected String runId(Map<?, ?> param) {
+        String value = DPUtil.trim(DPUtil.parseString(param.get("runId")));
+        return !DPUtil.empty(value) && TRACE_ID_PATTERN.matcher(value).matches()
+                ? value : UUID.randomUUID().toString();
     }
 
     /** 流式事件体：type + data，前端按 type 分发 */
@@ -926,6 +1065,7 @@ public class AgenticService extends JPAServiceBase {
         system.put("appId", String.valueOf(info.getId()));
         system.put("userId", invocation.uid() < 1 ? "" : String.valueOf(invocation.uid()));
         system.put("userName", null == user ? "" : user.at("/name").asText(""));
+        system.put("roleIds", DPUtil.implode(",", roleIds(invocation.identity())));
         system.put("conversationId", null == chat ? "" : String.valueOf(chat.getId()));
         ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Shanghai"));
         system.put("datetime", now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
@@ -961,6 +1101,25 @@ public class AgenticService extends JPAServiceBase {
         if (!type.equals(DPUtil.parseString(chat.getType()))) return 0;
         if (!Objects.equals(chat.getCreatedUid(), null == uid ? 0 : uid)) return 0;
         return chat.getId();
+    }
+
+    /** 编排管理员可跨用户查看；普通流程对话用户只能访问本人会话与日志。 */
+    protected boolean canManageAll(HttpServletRequest request) {
+        if (null == request) return false;
+        try {
+            return rbacService.hasPermit(request, "agent", "agentic", "modify");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    protected boolean ownedBy(Integer ownerUid, HttpServletRequest request) {
+        if (null == request || null == ownerUid) return false;
+        try {
+            return ownerUid == rbacService.uid(request);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** 取会话：chatId 有效时复用，否则按标题新建（标题取用户输入前 60 字） */
@@ -1264,7 +1423,8 @@ public class AgenticService extends JPAServiceBase {
     }
 
     /** 会话列表：只看编排产生的会话（调试与发布），支持按标题检索 */
-    public ObjectNode chatSearch(Map<String, Object> param, Map<?, ?> args) {
+    public ObjectNode chatSearch(Map<String, Object> param, Map<?, ?> args, HttpServletRequest request) {
+        if (!canManageAll(request)) param.put("createdUid", rbacService.uid(request));
         ObjectNode result = search(agenticChatDao, param, (root, query, cb) -> {
             SpecificationHelper<AgenticChat> helper = SpecificationHelper.newInstance(root, cb, param);
             helper.dateFormat(configuration.getFormatDate()).equalWithIntGTZero("id")
@@ -1290,9 +1450,10 @@ public class AgenticService extends JPAServiceBase {
     }
 
     /** 会话详情：消息列表 + 每轮运行日志（按钮点开可看节点与工具明细） */
-    public ObjectNode chatInfo(Integer chatId) {
+    public ObjectNode chatInfo(Integer chatId, HttpServletRequest request) {
         AgenticChat chat = null == chatId ? null : info(agenticChatDao, chatId);
         if (null == chat) return null;
+        if (!canManageAll(request) && !ownedBy(chat.getCreatedUid(), request)) return null;
         ObjectNode result = (ObjectNode) DPUtil.toJSON(List.of(chat)).get(0);
         result.put("typeText", CHAT_PUBLISHED.equals(chat.getType()) ? "发布应用" : "调试运行");
         // 创建人/更新人随详情返回，前端展示会话的归属信息
@@ -1423,10 +1584,14 @@ public class AgenticService extends JPAServiceBase {
      * 消息反馈：对助手回复点赞/点踩，可附标签与说明；再次提交同一情绪表示取消反馈。
      * 反馈只做运营分析，不参与对话上下文。
      */
-    public AgenticDialog chatFeedback(Integer dialogId, String emotion, String tag, String content) {
+    public AgenticDialog chatFeedback(Integer dialogId, String emotion, String tag, String content,
+                                      HttpServletRequest request) {
         if (null == dialogId || dialogId <= 0) return null;
         AgenticDialog dialog = info(agenticDialogDao, dialogId);
         if (null == dialog) return null;
+        AgenticChat chat = info(agenticChatDao, dialog.getChatId());
+        if (null == chat) return null;
+        if (!canManageAll(request) && !ownedBy(chat.getCreatedUid(), request)) return null;
         String next = Arrays.asList("positive", "negative").contains(emotion) ? emotion : "";
         // 再次点击同一情绪即取消，避免误操作无法撤回
         if (next.equals(DPUtil.parseString(dialog.getFeedbackEmotion()))) next = "";
@@ -1445,10 +1610,20 @@ public class AgenticService extends JPAServiceBase {
         if (null == ids || ids.isEmpty()) return ApiUtil.result(0, null, 0);
         try {
             int uid = rbacService.uid(request);
-            long time = System.currentTimeMillis();
+            boolean manageAll = canManageAll(request);
+            Map<Integer, AgenticChat> targets = new LinkedHashMap<>();
             for (Integer id : ids) {
                 AgenticChat chat = id > 0 ? info(agenticChatDao, id) : null;
                 if (null == chat) continue;
+                if (!manageAll && !ownedBy(chat.getCreatedUid(), request)) {
+                    return ApiUtil.result(9403, "无权删除他人的会话", null);
+                }
+                targets.put(id, chat);
+            }
+            long time = System.currentTimeMillis();
+            for (Map.Entry<Integer, AgenticChat> entry : targets.entrySet()) {
+                Integer id = entry.getKey();
+                AgenticChat chat = entry.getValue();
                 markDeleted(chat, uid, time);
                 save(agenticChatDao, chat, uid);
                 // 只处理未删除的子记录：已删除消息/日志不再重复打标记
@@ -1553,7 +1728,8 @@ public class AgenticService extends JPAServiceBase {
     }
 
     /** 运行日志列表：不返回大字段（入参、输出、步骤在详情里返回） */
-    public ObjectNode logSearch(Map<String, Object> param, Map<?, ?> args) {
+    public ObjectNode logSearch(Map<String, Object> param, Map<?, ?> args, HttpServletRequest request) {
+        if (!canManageAll(request)) param.put("createdUid", rbacService.uid(request));
         ObjectNode result = search(agenticLogDao, param, (root, query, cb) -> {
             SpecificationHelper<AgenticLog> helper = SpecificationHelper.newInstance(root, cb, param);
             helper.dateFormat(configuration.getFormatDate()).equalWithIntGTZero("id")
@@ -1579,9 +1755,10 @@ public class AgenticService extends JPAServiceBase {
     }
 
     /** 详情：解析入参、输出与步骤，供运行日志详情与设计器调试结果展示 */
-    public ObjectNode logInfo(Integer id) {
+    public ObjectNode logInfo(Integer id, HttpServletRequest request) {
         AgenticLog log = null == id ? null : info(agenticLogDao, id);
         if (null == log) return null;
+        if (!canManageAll(request) && !ownedBy(log.getCreatedUid(), request)) return null;
         JsonNode rows = DPUtil.toJSON(List.of(log));
         ObjectNode node = (ObjectNode) formatLog(rows).get(0);
         JsonNode items = DPUtil.arrayNode();
@@ -1691,13 +1868,21 @@ public class AgenticService extends JPAServiceBase {
         }
     }
 
-    public Map<String, Object> logRemove(List<Integer> ids) {
+    public Map<String, Object> logRemove(List<Integer> ids, HttpServletRequest request) {
         if (null == ids || ids.isEmpty()) return ApiUtil.result(0, null, 0);
         try {
-            long time = System.currentTimeMillis();
+            boolean manageAll = canManageAll(request);
+            List<AgenticLog> targets = new ArrayList<>();
             for (Integer id : ids) {
                 AgenticLog log = id > 0 ? info(agenticLogDao, id) : null;
                 if (null == log) continue;
+                if (!manageAll && !ownedBy(log.getCreatedUid(), request)) {
+                    return ApiUtil.result(9403, "无权删除他人的运行日志", null);
+                }
+                targets.add(log);
+            }
+            long time = System.currentTimeMillis();
+            for (AgenticLog log : targets) {
                 markDeleted(log, 0, time);
                 save(agenticLogDao, log, 0);
             }

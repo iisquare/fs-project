@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.base.core.util.DPUtil;
+import com.iisquare.fs.web.agent.sandbox.SandboxProperties;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
@@ -22,8 +24,11 @@ import java.util.Map;
 @Service
 public class ToolDescriptionService {
 
+    @Autowired(required = false)
+    SandboxProperties sandboxProperties;
+
     /** 模板版本：说明策略有不兼容变化时递增，客户端本次只按会话刷新，不强制使用该值 */
-    public static final String VERSION = "4";
+    public static final String VERSION = "6";
     private static final String NAME = "{name}";
     private static final String DEFAULT_LABEL = "项目工具";
     private static final String DEFAULT_TEMPLATE = "用于调用项目工具「" + NAME + "」并获取结果。";
@@ -36,6 +41,8 @@ public class ToolDescriptionService {
         put("theme", "数据主题", "查询数据主题「" + NAME + "」：可返回数据集与字段字典，也可执行只读查询。");
         put("ontology", "知识图谱", "查询知识图谱「" + NAME + "」：检索实体，或推理两个实体之间的关联路径。");
         put("agentic", "编排应用", "将具体任务或问题交给编排应用「" + NAME + "」处理并返回结果。");
+        put("sandbox", "沙箱命令", "在用户专属沙箱工作区执行命令「" + NAME + "」；工作区中的文件会在该用户全部对话间共享。");
+        put("shared_skill", "共享技能", "使用当前用户有权访问的共享技能「" + NAME + "」：可列出技能、查看文件、读取说明或调用技能入口。");
     }
 
     private static void put(String kind, String label, String template) {
@@ -48,12 +55,18 @@ public class ToolDescriptionService {
         ArrayNode rows = DPUtil.arrayNode();
         for (Map.Entry<String, String> entry : TEMPLATES.entrySet()) {
             String kind = entry.getKey();
+            if (!sandboxEnabled() && ("sandbox".equals(kind) || "shared_skill".equals(kind))) continue;
             ObjectNode row = rows.addObject();
             row.put("kind", kind);
             row.put("label", LABELS.getOrDefault(kind, DEFAULT_LABEL));
             row.put("description", entry.getValue());
         }
         return rows;
+    }
+
+    /** 沙箱总开关；直接构造服务的旧单元测试没有注入配置时保持原有行为。 */
+    protected boolean sandboxEnabled() {
+        return null == sandboxProperties || sandboxProperties.isEnabled();
     }
 
     /** 按工具类型和名称渲染模型可见说明 */

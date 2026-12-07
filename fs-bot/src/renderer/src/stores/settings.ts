@@ -8,6 +8,7 @@ import type {
   DesktopPermissionKey,
   DesktopPermissionStatus
 } from '../../../shared/desktop'
+import { DEFAULT_MESSAGE_SEARCH_SHORTCUT, normalizeShortcut } from '../../../shared/shortcuts'
 
 type WorkspacePolicy = 'ask' | 'auto' | 'deny' | 'full'
 
@@ -30,6 +31,8 @@ export const useSettingsStore = defineStore('settings', () => {
   const desktopAutomationSaving = ref(false)
   const desktopApprovalPolicy = ref<DesktopApprovalPolicy>('ask')
   const desktopApprovalPolicySaving = ref(false)
+  /** 对话内查找的命令型快捷键；空串表示已禁用 */
+  const messageSearchShortcut = ref(DEFAULT_MESSAGE_SEARCH_SHORTCUT)
   const loading = ref(false)
 
   function applyDesktopStatus(status: DesktopAutomationStatus): void {
@@ -57,6 +60,7 @@ export const useSettingsStore = defineStore('settings', () => {
       autoUpgrade.value = settings.autoUpgrade === true
       updateChannel.value = String(settings.updateChannel ?? 'stable')
       workspacePolicy.value = String(settings.workspacePolicy ?? 'ask')
+      messageSearchShortcut.value = normalizeShortcut(settings.shortcutMessageSearch)
       applyDesktopStatus(desktopStatus)
     } finally {
       loading.value = false
@@ -121,6 +125,16 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
+  async function setMessageSearchShortcut(value: string): Promise<void> {
+    const normalized = normalizeShortcut(value)
+    await Config.updateSetting('shortcutMessageSearch', normalized)
+    messageSearchShortcut.value = normalized
+  }
+
+  async function resetMessageSearchShortcut(): Promise<void> {
+    await setMessageSearchShortcut(DEFAULT_MESSAGE_SEARCH_SHORTCUT)
+  }
+
   return {
     autoStart,
     autoStartSupported,
@@ -139,6 +153,7 @@ export const useSettingsStore = defineStore('settings', () => {
     desktopAutomationSaving,
     desktopApprovalPolicy,
     desktopApprovalPolicySaving,
+    messageSearchShortcut,
     loading,
     fetchSettings,
     toggleAutoStart,
@@ -148,6 +163,8 @@ export const useSettingsStore = defineStore('settings', () => {
     setDesktopAutomationEnabled,
     refreshDesktopStatus,
     openDesktopPermissionSettings,
-    setDesktopApprovalPolicy
+    setDesktopApprovalPolicy,
+    setMessageSearchShortcut,
+    resetMessageSearchShortcut
   }
 })

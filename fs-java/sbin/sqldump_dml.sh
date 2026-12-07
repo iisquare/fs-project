@@ -43,7 +43,8 @@ fi
         echo "TRUNCATE TABLE \`${TABLE}\`;"
     done
     echo "SET FOREIGN_KEY_CHECKS=1;"
-    mysqldump -h $DB_HOST -u $DB_USER -p$DB_PASS $DB_NAME $TABLES --no-create-info --skip-extended-insert --set-gtid-purged=OFF
+    mysqldump -h $DB_HOST -u $DB_USER -p$DB_PASS $DB_NAME $TABLES \
+      --no-create-info --skip-extended-insert --compact --set-gtid-purged=OFF
 } > "$OUTPUT_FILE"
 
 # 检查导出是否成功

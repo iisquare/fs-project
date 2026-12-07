@@ -2,8 +2,12 @@ package com.iisquare.fs.web.agent.service;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.base.core.util.DPUtil;
+import com.iisquare.fs.web.agent.sandbox.SandboxProperties;
 import org.junit.Assert;
 import org.junit.Test;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 public class ToolDescriptionServiceTest {
 
@@ -58,6 +62,18 @@ public class ToolDescriptionServiceTest {
         Assert.assertFalse(knowledge.contains("知识库详情"));
         Assert.assertFalse(theme.contains("数据主题详情"));
         Assert.assertFalse(ontology.contains("知识图谱详情"));
+    }
+
+    @Test
+    public void disabledSandboxOmitsSandboxDescriptions() {
+        SandboxProperties properties = mock(SandboxProperties.class);
+        when(properties.isEnabled()).thenReturn(false);
+        service.sandboxProperties = properties;
+
+        String rows = service.definitions().toString();
+
+        Assert.assertFalse(rows.contains("\"sandbox\""));
+        Assert.assertFalse(rows.contains("\"shared_skill\""));
     }
 
     protected String apply(String kind, String name, String field, String detail) {

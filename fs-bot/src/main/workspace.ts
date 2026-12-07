@@ -18,6 +18,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'path
 import { shell } from 'electron'
 import { mergeProjectEnv, redactSecretValues, type ProjectEnvVar } from './project-env'
 import { chatImageType, issueChatImage, MAX_CHAT_IMAGE_SIZE } from './images'
+import { copyFileToClipboard, copyImageToClipboard } from './clipboard-copy'
 import {
   ClientUpgradeRequiredError,
   clientRequestHeaders,
@@ -231,6 +232,13 @@ export interface WorkspaceOpenResult {
   path: string
   /** 拒绝的原因是「可执行 / 脚本文件」：界面确认后带 force 再来一次 */
   unsafe?: boolean
+  message?: string
+}
+
+/** 复制到系统剪贴板的回执：source 是归一后的本机路径或远程图片地址 */
+export interface WorkspaceCopyResult {
+  ok: boolean
+  source: string
   message?: string
 }
 
@@ -912,6 +920,44 @@ export class WorkspaceManager {
       return { ok: false, path: target, message: `打开所在目录失败：${failure}` }
     }
     return { ok: true, path: target }
+  }
+
+  /**
+   * 把用户右键选中的本机文件 / 文件夹放进系统剪贴板。
+   * 与 open / reveal / drag 同一套口径：这是用户明确的界面动作，只做路径归一与存在性判断。
+   */
+  async copyFile(projectId: string, path: string): Promise<WorkspaceCopyResult> {
+    const target = this.locate(projectId, path)
+    if (target.message) return { ok: false, source: target.path, message: target.message }
+    try {
+      await copyFileToClipboard(target.path)
+      return { ok: true, source: target.path }
+    } catch (error) {
+      return { ok: false, source: target.path, message: `复制文件失败：${reason(error)}` }
+    }
+  }
+
+  /**
+   * 复制图片内容：本地图片走与 file / drag 相同的路径归一；远程图片只接受 http(s)。
+   * 失败时返回原因，让界面能区分路径失效、网络失败与图片格式无法解码。
+   */
+  async copyImage(projectId: string, path = '', url = ''): Promise<WorkspaceCopyResult> {
+    const remote = String(url ?? '').trim()
+    let source = remote
+    let localPath = ''
+    if (String(path ?? '').trim()) {
+      const target = this.locate(projectId, path)
+      source = target.path
+      if (target.message) return { ok: false, source, message: target.message }
+      localPath = target.path
+    }
+    if (!source) return { ok: false, source: '', message: '图片来源为空' }
+    try {
+      await copyImageToClipboard(localPath ? { path: localPath } : { url: remote })
+      return { ok: true, source }
+    } catch (error) {
+      return { ok: false, source, message: `复制图片失败：${reason(error)}` }
+    }
   }
 
   /**

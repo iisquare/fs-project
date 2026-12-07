@@ -1,5 +1,7 @@
 server:
   port: 7812
+  # k3d 通过宿主 IPv4（host.k3d.internal）访问本地文件服务，不能只监听 IPv6 回环地址。
+  address: 0.0.0.0
 
 fs:
   file:

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.base.core.util.DPUtil;
+import com.iisquare.fs.web.agent.sandbox.SandboxProperties;
 import com.iisquare.fs.web.agent.core.AgenticRuntime;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -52,6 +53,9 @@ public class AgenticRuntime {
     private int chatReadTimeout;
     @Autowired
     AgentGatewayAuth gatewayAuth;
+    /** 沙箱总开关：编排运行时不再向模型生成沙箱命令或共享技能工具。 */
+    @Autowired(required = false)
+    SandboxProperties sandboxProperties;
 
     /**
      * 流式输出回调：由 /agentic/runStream 设置，模型节点把增量内容推给前端；
@@ -65,6 +69,33 @@ public class AgenticRuntime {
      * 只有它的模型增量才推给前端（分类器、参数提取器、工具调用轮次等中间过程不进对话）
      */
     private final ThreadLocal<String> answerSourceThread = new ThreadLocal<>();
+
+    /** 当前运行的可取消标识：SSE 请求停止后，调度、模型流与容器循环据此尽快退出 */
+    private final ThreadLocal<AgenticCancellation> cancellationThread = new ThreadLocal<>();
+
+    public void cancellation(AgenticCancellation cancellation) {
+        if (null == cancellation) cancellationThread.remove();
+        else cancellationThread.set(cancellation);
+    }
+
+    public AgenticCancellation cancellation() {
+        return cancellationThread.get();
+    }
+
+    public void checkCancelled() {
+        AgenticCancellation cancellation = cancellationThread.get();
+        if (null != cancellation) cancellation.check();
+    }
+
+    /** 沙箱总开关；直接构造运行时的旧单元测试没有注入配置时保持原有行为。 */
+    public boolean sandboxEnabled() {
+        return null == sandboxProperties || sandboxProperties.isEnabled();
+    }
+
+    public Runnable registerCancellation(Runnable action) {
+        AgenticCancellation cancellation = cancellationThread.get();
+        return null == cancellation ? () -> {} : cancellation.register(action);
+    }
 
     public void streamSink(Consumer<JsonNode> sink) {
         streamThread.set(sink);
@@ -227,6 +258,8 @@ public class AgenticRuntime {
     private final ThreadLocal<Map<String, List<Map<String, String>>>> edgeThread = ThreadLocal.withInitial(LinkedHashMap::new);
     /** 当前节点解析后的实际入参：写在步骤日志上，便于排查 */
     private final ThreadLocal<ObjectNode> requestThread = new ThreadLocal<>();
+    /** 当前节点配置：沙箱工具据此判断节点是否允许使用当前用户的共享技能。 */
+    private final ThreadLocal<ObjectNode> currentNodeDataThread = new ThreadLocal<>();
     /** 本次运行的步骤日志：容器内节点的步骤同样汇总在这里，并行迭代时按任务收集后合并 */
     private final ThreadLocal<ArrayNode> stepsThread = ThreadLocal.withInitial(DPUtil::arrayNode);
 
@@ -260,6 +293,14 @@ public class AgenticRuntime {
         return requestThread.get();
     }
 
+    public void currentNodeData(ObjectNode value) {
+        currentNodeDataThread.set(value);
+    }
+
+    public ObjectNode currentNodeData() {
+        return currentNodeDataThread.get();
+    }
+
     public ArrayNode steps() {
         return stepsThread.get();
     }
@@ -278,14 +319,20 @@ public class AgenticRuntime {
     }
 
     public String post(String url, String json) throws Exception {
+        checkCancelled();
         HttpPost http = new HttpPost(url);
         // 普通运行使用服务级密钥；API Key 调用透传原密钥，并保持 LM 的用户代理规则
         gatewayAuth.headers(gatewayToken, null).forEach(http::addHeader);
         http.addHeader("Content-Type", "application/json;charset=" + StandardCharsets.UTF_8.name());
         http.setEntity(new StringEntity(json, StandardCharsets.UTF_8));
+        AgenticCancellation cancellation = cancellationThread.get();
+        if (null != cancellation) cancellation.bind(http);
         try (CloseableHttpClient client = gatewayClient();
              CloseableHttpResponse response = client.execute(http)) {
+            checkCancelled();
             return EntityUtils.toString(response.getEntity(), StandardCharsets.UTF_8);
+        } finally {
+            if (null != cancellation) cancellation.unbind(http);
         }
     }
 
@@ -321,6 +368,7 @@ public class AgenticRuntime {
      * 同时把完整消息（含工具调用）聚合出来，返回结构与一次性返回保持一致。
      */
     protected JsonNode completionStream(ObjectNode json) throws Exception {
+        checkCancelled();
         // 新一轮模型调用：先通知前端重置思考内容（ReAct 中间轮次的推理不保留在最终「思考过程」里）
         emitReasoningReset();
         ObjectNode body = json.deepCopy();
@@ -330,6 +378,8 @@ public class AgenticRuntime {
         gatewayAuth.headers(gatewayToken, null).forEach(request::addHeader);
         request.addHeader("Content-Type", "application/json;charset=" + StandardCharsets.UTF_8.name());
         request.setEntity(new StringEntity(DPUtil.stringify(body), StandardCharsets.UTF_8));
+        AgenticCancellation cancellation = cancellationThread.get();
+        if (null != cancellation) cancellation.bind(request);
         StringBuilder content = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
         // 工具调用增量按 index 聚合：id/name/arguments 都是分片下发的
@@ -346,6 +396,7 @@ public class AgenticRuntime {
                     response.getEntity().getContent(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
+                    checkCancelled();
                     if (!line.startsWith("data:")) continue;
                     String text = line.substring("data:".length()).trim();
                     if (DPUtil.empty(text) || "[DONE]".equals(text)) continue;
@@ -386,6 +437,8 @@ public class AgenticRuntime {
                     }
                 }
             }
+        } finally {
+            if (null != cancellation) cancellation.unbind(request);
         }
         ObjectNode result = DPUtil.objectNode();
         ObjectNode message = result.putArray("choices").addObject().putObject("message");

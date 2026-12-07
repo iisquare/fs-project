@@ -74,6 +74,7 @@ public class KnowledgeNodeHandler implements AgenticNodeHandler {
         ArrayNode documents = DPUtil.arrayNode();
         List<String> texts = new ArrayList<>();
         for (JsonNode item : data.at("/knowledgeIds")) {
+            ctx.runtime().checkCancelled();
             int id = item.asInt(0);
             if (id < 1) continue;
             // 与「知识库工具」共用同一套召回解析：按 recallScope 从 chunks / segments 取结果

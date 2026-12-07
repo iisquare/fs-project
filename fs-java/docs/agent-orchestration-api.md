@@ -6,6 +6,9 @@
 
 本文档面向需要通过 HTTP 调用智能体编排流程的外部系统。当前对外调用只执行已发布版本，不读取设计器草稿。
 
+沙箱控制面、实例运行程序及本地 Kubernetes 部署说明见
+[`fs-golang/fs-sandbox`](../../fs-golang/fs-sandbox/README.md)。
+
 ## 1. 接入流程
 
 外部系统调用前需要由智能体模块管理员完成以下配置：
@@ -281,7 +284,9 @@ data: {"type":"delta","data":{"nodeId":"llm_1","content":"正在","reasoning":""
 data: {"type":"delta","data":{"nodeId":"llm_1","content":"正在分析","reasoning":""}}
 data: {"type":"delta","data":{"nodeId":"llm_1","content":"","reasoning":"先检查数据字段"}}
 data: {"type":"step","data":{"id":"llm_1","type":"LLM","name":"数据分析","state":"running"}}
-data: {"type":"round","data":{"nodeId":"llm_1","round":1,"maxRounds":6,"state":"calling","call":{"id":"call_1","method":"queryData"}}}
+data: {"type":"round","data":{"nodeId":"llm_1","round":1,"maxRounds":6,"state":"running","reasoning":"先检查数据字段","content":"我先查询数据"}}
+data: {"type":"round","data":{"nodeId":"llm_1","round":1,"maxRounds":6,"state":"calling","call":{"id":"call_1","method":"queryData","args":{"month":"2026-11"}}}}
+data: {"type":"round","data":{"nodeId":"llm_1","round":1,"maxRounds":6,"state":"calling","call":{"id":"call_1","method":"queryData","args":{"month":"2026-11"},"status":1,"result":"{\"rows\":120}","duration":871}}}
 data: {"type":"step","data":{"id":"llm_1","type":"LLM","name":"数据分析","state":"success","status":1,"duration":1520}}
 data: {"type":"done","data":{"code":0,"message":null,"data":{"status":1,"answer":"分析完成","traceId":"order-callback-20261111-002","chatId":9002}}}
 ```
@@ -318,7 +323,9 @@ data: {"type":"done","data":{"code":0,"message":null,"data":{"status":1,"answer"
 | `round` | integer | 当前 ReAct 轮次 |
 | `maxRounds` | integer | 最大轮次 |
 | `state` | string | `running`、`calling` 或 `completed` |
-| `call` | object | 可选。工具调用信息，包括 `id`、`method`、`status`、`duration` 等 |
+| `reasoning` | string | 可选。该轮模型的思考内容，在模型返回后随 `round` 事件下发 |
+| `content` | string | 可选。该轮模型的正文输出，在工具调用前下发 |
+| `call` | object | 可选。工具调用信息；开始调用时含 `id`、`method`、`args`，返回后补 `status`、`result`/`error`、`duration` |
 
 ### 5.6 `error` 字段
 
