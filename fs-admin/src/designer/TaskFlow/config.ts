@@ -17,7 +17,28 @@ const EdgeOptions = () => {
 }
 
 const APIConfigOptions = () => {
-  return { url: '', method: 'GET', checkField: 'code', checkValue: '0', dataField: 'data' }
+  return {
+    method: 'GET',
+    url: '',
+    headers: {},
+    body: { type: 'none', content: '', form: {} },
+    timeout: 30,
+    sslVerify: true,
+    checkField: 'code',
+    checkValue: '0',
+    dataField: 'data',
+  }
+}
+
+const HttpTaskOptions = () => {
+  return {
+    method: 'GET',
+    url: '',
+    headers: {},
+    body: { type: 'none', content: '', form: {} },
+    timeout: 30,
+    sslVerify: true,
+  }
 }
 
 const DateGenerateConfigOptions = () => {
@@ -70,6 +91,10 @@ export default Object.assign(config, {
       type: 'CommandTask', label: '命令', title: '命令行', icon: 'flow.script'
     }, {
       shape: 'flow-node', options: CommandTaskOptions, property: () => import('./CommandTaskProperty.vue')
+    }), Object.assign({
+      type: 'HttpTask', label: 'HTTP', title: '发送 HTTP 请求', icon: 'Link'
+    }, {
+      shape: 'flow-node', options: HttpTaskOptions, property: () => import('./HttpTaskProperty.vue')
     })]
   }, {
     name: '数据加工',
@@ -119,6 +144,21 @@ export default Object.assign(config, {
     { label: '完成当前正在运行的作业', value: 'FinishCurrentRunning' },
     { label: '立即终止正在运行的作业', value: 'CancelAll' },
     { label: '继续调度可以执行的作业', value: 'FinishAllPossible' }
+  ],
+  httpMethods: [
+    { label: 'GET', value: 'GET' },
+    { label: 'POST', value: 'POST' },
+    { label: 'PUT', value: 'PUT' },
+    { label: 'PATCH', value: 'PATCH' },
+    { label: 'DELETE', value: 'DELETE' },
+    { label: 'HEAD', value: 'HEAD' },
+  ],
+  httpBodyTypes: [
+    { label: 'none', value: 'none' },
+    { label: 'form-data', value: 'form-data' },
+    { label: 'x-www-form-urlencoded', value: 'x-www-form-urlencoded' },
+    { label: 'json', value: 'json' },
+    { label: 'raw', value: 'raw' },
   ],
   status: [], // 由后台服务补齐
 })

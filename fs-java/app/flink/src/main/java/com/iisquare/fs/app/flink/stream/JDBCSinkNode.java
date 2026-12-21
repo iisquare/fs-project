@@ -3,15 +3,15 @@ package com.iisquare.fs.app.flink.stream;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.app.flink.core.FlinkTypes;
+import com.iisquare.fs.app.flink.sink.AbstractBatchSink;
 import com.iisquare.fs.app.flink.util.FlinkSinkUtil;
 import com.iisquare.fs.app.flink.util.FlinkUtil;
 import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.base.dag.DAGCore;
 import com.iisquare.fs.base.dag.core.DAGType;
 import com.iisquare.fs.base.dag.sink.AbstractJDBCSink;
-import org.apache.flink.configuration.Configuration;
+import org.apache.flink.api.connector.sink2.WriterInitContext;
 import org.apache.flink.streaming.api.datastream.DataStream;
-import org.apache.flink.streaming.api.functions.sink.RichSinkFunction;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -26,7 +26,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * 关系型数据库写入节点，流批统一通过缓冲批次提交。
+ * 关系型数据库写入节点，流批统一按批大小和刷新超时提交。
  */
 public class JDBCSinkNode extends AbstractJDBCSink<Void> {
 
@@ -39,6 +39,7 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
     private List<String> keyFields;
     private Set<String> excludeUpdates;
     private int batchSize;
+    private long flushInterval;
 
     @Override
     public DAGType<Void> outputType() {
@@ -57,6 +58,9 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         keyFields = fields(options.at("/keyFields").asText(""));
         excludeUpdates = new LinkedHashSet<>(fields(options.at("/updateExclude").asText("")));
         batchSize = Math.max(1, options.at("/batchSize").asInt(500));
+        long configuredInterval = options.at("/flushInterval").asLong(5000L);
+        flushInterval = configuredInterval <= 0L
+                ? 5000L : Math.min(86400000L, configuredInterval);
         return !DPUtil.empty(url) && table.matches("[A-Za-z0-9_.]+")
                 && Arrays.asList("append", "overwrite", "upsert").contains(mode);
     }
@@ -66,8 +70,8 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         DataStream<Object> stream = FlinkUtil.union(inputs());
         if (null == stream) return null;
         FlinkSinkUtil.object(stream)
-                .addSink(new JdbcWriter(url, username, password, driver, table, mode,
-                        keyFields, excludeUpdates, batchSize))
+                .sinkTo(new JdbcSink(url, username, password, driver, table, mode,
+                        keyFields, excludeUpdates, batchSize, flushInterval))
                 .name(getClass().getSimpleName())
                 .setParallelism("overwrite".equals(mode) ? 1 : parallelism);
         return null;
@@ -81,7 +85,7 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
                 .toList();
     }
 
-    private static final class JdbcWriter extends RichSinkFunction<ObjectNode> {
+    private static final class JdbcSink extends AbstractBatchSink<ObjectNode> {
 
         private final String url;
         private final String username;
@@ -91,15 +95,11 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         private final String mode;
         private final List<String> keys;
         private final Set<String> excludeUpdates;
-        private final int batchSize;
 
-        private transient Connection connection;
-        private transient List<String> columns;
-        private transient List<List<Object>> rows;
-
-        private JdbcWriter(String url, String username, String password, String driver,
-                           String table, String mode, List<String> keys,
-                           Set<String> excludeUpdates, int batchSize) {
+        private JdbcSink(String url, String username, String password, String driver,
+                         String table, String mode, List<String> keys,
+                         Set<String> excludeUpdates, int batchSize, long flushInterval) {
+            super(batchSize, flushInterval);
             this.url = url;
             this.username = username;
             this.password = password;
@@ -108,15 +108,49 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
             this.mode = mode;
             this.keys = keys;
             this.excludeUpdates = excludeUpdates;
-            this.batchSize = batchSize;
         }
 
         @Override
-        public void open(Configuration parameters) throws Exception {
+        protected BatchWriter<ObjectNode> newWriter(
+                WriterInitContext context, int batchSize, long flushInterval) {
+            return new JdbcWriter(context, url, username, password, driver, table, mode,
+                    keys, excludeUpdates, batchSize, flushInterval);
+        }
+    }
+
+    private static final class JdbcWriter extends AbstractBatchSink.BatchWriter<ObjectNode> {
+
+        private final String url;
+        private final String username;
+        private final String password;
+        private final String driver;
+        private final String table;
+        private final String mode;
+        private final List<String> keys;
+        private final Set<String> excludeUpdates;
+
+        private transient Connection connection;
+        private transient List<String> columns;
+
+        private JdbcWriter(WriterInitContext context, String url, String username, String password,
+                           String driver, String table, String mode, List<String> keys,
+                           Set<String> excludeUpdates, int batchSize, long flushInterval) {
+            super(context, batchSize, flushInterval);
+            this.url = url;
+            this.username = username;
+            this.password = password;
+            this.driver = driver;
+            this.table = table;
+            this.mode = mode;
+            this.keys = keys;
+            this.excludeUpdates = excludeUpdates;
+        }
+
+        @Override
+        protected void openWriter() throws Exception {
             if (!DPUtil.empty(driver)) Class.forName(driver);
             connection = DriverManager.getConnection(url, username, password);
             connection.setAutoCommit(false);
-            rows = new ArrayList<>(batchSize);
             if ("overwrite".equals(mode)) {
                 try (java.sql.Statement statement = connection.createStatement()) {
                     statement.execute("DELETE FROM " + quotedTable());
@@ -126,28 +160,31 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         }
 
         @Override
-        public void invoke(ObjectNode value, Context context) throws Exception {
-            if (null == value) return;
+        protected void writeBatch(List<ObjectNode> batch) throws Exception {
             if (null == columns) {
                 columns = new ArrayList<>();
-                value.fieldNames().forEachRemaining(columns::add);
+                batch.get(0).fieldNames().forEachRemaining(columns::add);
                 validateColumns();
             }
-            List<Object> row = new ArrayList<>(columns.size());
-            for (String column : columns) {
-                row.add(FlinkSinkUtil.scalar(value.get(column)));
+            try (PreparedStatement statement = connection.prepareStatement(statementSql())) {
+                for (ObjectNode value : batch) {
+                    for (int index = 0; index < columns.size(); index++) {
+                        statement.setObject(index + 1,
+                                FlinkSinkUtil.scalar(value.get(columns.get(index))));
+                    }
+                    statement.addBatch();
+                }
+                statement.executeBatch();
+                connection.commit();
+            } catch (Exception e) {
+                connection.rollback();
+                throw e;
             }
-            rows.add(row);
-            if (rows.size() >= batchSize) flush();
         }
 
         @Override
-        public void close() throws Exception {
-            try {
-                if (null != rows && !rows.isEmpty()) flush();
-            } finally {
-                if (null != connection) connection.close();
-            }
+        protected void closeWriter() throws Exception {
+            if (null != connection) connection.close();
         }
 
         private void validateColumns() {
@@ -163,24 +200,6 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
                         throw new IllegalArgumentException("upsert 主键字段不存在：" + key);
                     }
                 }
-            }
-        }
-
-        private void flush() throws Exception {
-            if (rows.isEmpty()) return;
-            try (PreparedStatement statement = connection.prepareStatement(statementSql())) {
-                for (List<Object> row : rows) {
-                    for (int index = 0; index < row.size(); index++) {
-                        statement.setObject(index + 1, row.get(index));
-                    }
-                    statement.addBatch();
-                }
-                statement.executeBatch();
-                connection.commit();
-                rows.clear();
-            } catch (Exception e) {
-                connection.rollback();
-                throw e;
             }
         }
 

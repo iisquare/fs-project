@@ -816,6 +816,9 @@ public class DAGService extends ServiceBase {
             return String.format("引用的数据源“%s”配置格式异常", datasource.getName());
         }
         String type = datasource.getType();
+        if ("DatasourceConfig".equals(nodeType)) {
+            return applyDatasourceConfig(options, datasource, config, type);
+        }
         // 实际执行与资源枚举语义不同：节点显式值优先，其次使用数据源默认数据库构建连接。
         switch (nodeType) {
             case "JDBCSource":
@@ -942,6 +945,109 @@ public class DAGService extends ServiceBase {
             }
             default:
                 return String.format("不支持引用数据源“%s”", datasource.getName());
+        }
+    }
+
+    /**
+     * 通用数据源配置节点输出完整的连接参数；密码只存在于本次执行 frame。
+     */
+    String applyDatasourceConfig(
+            ObjectNode options, Datasource datasource, JsonNode config, String type) {
+        options.put("datasourceType", type);
+        options.put("datasourceName", datasource.getName());
+        switch (type) {
+            case "mysql":
+            case "doris":
+            case "postgresql":
+            case "postgres":
+            case "dameng": {
+                String host = config.at("/host").asText("");
+                if (DPUtil.empty(host)) {
+                    return String.format("引用的数据源“%s”缺少主机地址", datasource.getName());
+                }
+                JDBCConnector jdbc = (JDBCConnector) DatasourceConnector.connector(type, config);
+                String database = config.at("/database").asText("");
+                options.put("url", jdbc.url(database));
+                options.put("driver", jdbc.driverClassName());
+                options.put("username", config.at("/username").asText(""));
+                options.put("password", config.at("/password").asText(""));
+                options.put("database", database);
+                return null;
+            }
+            case "mongodb": {
+                MongoDBConnector mongo = new MongoDBConnector(type, config);
+                String uri = mongo.connectionUrl();
+                if (DPUtil.empty(uri)) {
+                    return String.format("引用的数据源“%s”缺少连接地址", datasource.getName());
+                }
+                options.put("uri", uri);
+                options.put("database", config.at("/database").asText(""));
+                return null;
+            }
+            case "elasticsearch": {
+                String uris = config.at("/uris").asText("");
+                if (DPUtil.empty(uris)) uris = config.at("/servers").asText("");
+                if (DPUtil.empty(uris)) {
+                    return String.format("引用的数据源“%s”缺少服务地址", datasource.getName());
+                }
+                options.put("uris", uris);
+                options.put("servers", uris);
+                options.put("username", config.at("/username").asText(""));
+                options.put("password", config.at("/password").asText(""));
+                return null;
+            }
+            case "neo4j": {
+                String uri = config.at("/uri").asText("");
+                if (DPUtil.empty(uri)) uri = config.at("/url").asText("");
+                if (DPUtil.empty(uri)) {
+                    return String.format("引用的数据源“%s”缺少连接地址", datasource.getName());
+                }
+                options.put("uri", uri);
+                options.put("username", config.at("/username").asText(""));
+                options.put("password", config.at("/password").asText(""));
+                options.put("database", config.at("/database").asText(""));
+                options.put("connectTimeout", config.at("/connectTimeout").asInt(3000));
+                return null;
+            }
+            case "kafka": {
+                String servers = config.at("/servers").asText("");
+                if (DPUtil.empty(servers)) servers = config.at("/bootstrap").asText("");
+                if (DPUtil.empty(servers)) {
+                    return String.format("引用的数据源“%s”缺少服务地址", datasource.getName());
+                }
+                options.put("servers", servers);
+                options.put("bootstrap", servers);
+                options.put("securityProtocol", config.at("/securityProtocol").asText(""));
+                options.put("saslMechanism", config.at("/saslMechanism").asText(""));
+                options.put("saslJaasConfig", config.at("/saslJaasConfig").asText(""));
+                options.put("connectTimeout", config.at("/connectTimeout").asInt(5000));
+                if (config.has("consumerProperties")) {
+                    options.set("consumerProperties", config.get("consumerProperties").deepCopy());
+                }
+                if (config.has("producerProperties")) {
+                    options.set("producerProperties", config.get("producerProperties").deepCopy());
+                }
+                return null;
+            }
+            case "http": {
+                String url = config.at("/url").asText("");
+                if (DPUtil.empty(url)) {
+                    return String.format("引用的数据源“%s”缺少请求地址", datasource.getName());
+                }
+                options.put("url", url);
+                options.put("method", config.at("/method").asText("GET"));
+                options.put("contentType", config.at("/contentType").asText(""));
+                options.put("connectTimeout", config.at("/timeout").asInt(3000));
+                for (String field : List.of("headers", "params", "payloadForm", "timeout",
+                        "pageRequestField", "pageSizeRequestField", "totalResponseField",
+                        "pageResponseField", "pageSizeResponseField")) {
+                    JsonNode value = config.get(field);
+                    if (null != value && !value.isNull()) options.set(field, value.deepCopy());
+                }
+                return null;
+            }
+            default:
+                return String.format("数据源配置节点暂不支持类型“%s”", type);
         }
     }
 

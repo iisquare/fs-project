@@ -59,7 +59,8 @@ public class DAGUtil {
         if (DPUtil.empty(text)) return options;
         List<String> list = DPUtil.matcher("#\\{.*?\\}", text, false);
         for (String item : list) {
-            JsonNode value = DPUtil.value(config, item.substring(1, item.length() - 1));
+            String path = item.substring(2, item.length() - 1);
+            JsonNode value = DPUtil.value(config, path);
             text = text.replace(item, value.asText());
         }
         return DPUtil.toJSON(text);

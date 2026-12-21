@@ -30,6 +30,9 @@ public class JDBCRollRelationProvider extends JdbcRelationProvider {
         String timeZoneId = sqlContext.conf().sessionLocalTimeZone();
         StructType schema = JDBCRelation.getSchema(resolver, jdbcOptions);
         Partition[] parts = JDBCRelation.columnPartition(schema, resolver, timeZoneId, jdbcOptions);
+        if (parts.length != 1) {
+            throw new IllegalArgumentException("jdbc-roll 游标分页只支持单分区读取，请清除分区字段和分区数配置");
+        }
         return new JDBCRollRelation(schema, parts, jdbcOptions, sqlContext.sparkSession());
     }
 

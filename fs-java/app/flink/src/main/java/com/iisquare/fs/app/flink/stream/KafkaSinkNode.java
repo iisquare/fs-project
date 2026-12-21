@@ -1,6 +1,7 @@
 package com.iisquare.fs.app.flink.stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.iisquare.fs.app.flink.core.FlinkCheckpointUtil;
 import com.iisquare.fs.app.flink.core.FlinkRunner;
 import com.iisquare.fs.app.flink.core.FlinkTypes;
 import com.iisquare.fs.app.flink.serialization.KafkaMessageMapFunction;
@@ -48,7 +49,7 @@ public class KafkaSinkNode extends AbstractKafkaSink<Void> {
         DeliveryGuarantee guarantee = guarantee(options.at("/semantic").asText());
         if (!runner.isBatch() && DeliveryGuarantee.EXACTLY_ONCE.equals(guarantee)) {
             JsonNode checkpoint = runner.diagram().at("/checkpoint");
-            if (!checkpoint.path("enabled").asBoolean(false)) {
+            if (!FlinkCheckpointUtil.enabled(runner.diagram())) {
                 throw new IllegalArgumentException(
                         "Kafka 写入选择 EXACTLY_ONCE 时必须先启用任务级检查点");
             }

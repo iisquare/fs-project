@@ -22,6 +22,7 @@ class Flow {
   dnd: X6.Dnd
   counter: number = 0
   fitVersion: number = 0
+  lastConnectionIssue: string = ''
 
   constructor (container: any, options: any) {
     this.options = Object.assign({}, defaults, options)
@@ -54,7 +55,19 @@ class Flow {
         },
         validateConnection ({ targetMagnet, sourceCell, targetCell }: any) {
           if (!targetMagnet) return false
-          return _this.subprocess(sourceCell) === _this.subprocess(targetCell)
+          if (_this.subprocess(sourceCell) !== _this.subprocess(targetCell)) return false
+          const result = _this.options.validateConnection?.({ sourceCell, targetCell })
+          if (false === result) return false
+          if (result && 'object' === typeof result && false === result.valid) {
+            const key = `${sourceCell?.id ?? ''}->${targetCell?.id ?? ''}:${result.message ?? ''}`
+            if (key !== _this.lastConnectionIssue) {
+              _this.lastConnectionIssue = key
+              _this.options.onConnectionRejected?.(result)
+            }
+            return false
+          }
+          _this.lastConnectionIssue = ''
+          return true
         }
       },
       highlighting: {
@@ -330,7 +343,8 @@ class Flow {
 
   regist (): Flow { // 需要在处理数据前完成图形注册
     X6.Graph.unregisterNode('flow-node')
-    X6VueShape.register({ shape: 'flow-node', component: FlowNode, ports: Port2RL, })
+    // 流程节点名称位于正下方，保留上、左、右锚点，避免底部锚点与标题重叠。
+    X6VueShape.register({ shape: 'flow-node', component: FlowNode, ports: Port3TLR, })
     X6.Graph.unregisterNode('agent-node')
     X6VueShape.register({ shape: 'agent-node', component: AgentNode, ports: Port4TRBL, })
     X6.Graph.unregisterNode('agent-switch')
@@ -659,6 +673,19 @@ const Port2RL = {
     left: { position: 'left', attrs: CircleAttr }
   },
   items: [
+    { id: 'right', group: 'right' },
+    { id: 'left', group: 'left' }
+  ]
+}
+
+const Port3TLR = {
+  groups: {
+    top: { position: 'top', attrs: CircleAttr },
+    right: { position: 'right', attrs: CircleAttr },
+    left: { position: 'left', attrs: CircleAttr }
+  },
+  items: [
+    { id: 'top', group: 'top' },
     { id: 'right', group: 'right' },
     { id: 'left', group: 'left' }
   ]

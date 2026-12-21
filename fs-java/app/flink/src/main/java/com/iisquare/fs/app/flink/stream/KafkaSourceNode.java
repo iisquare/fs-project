@@ -1,6 +1,7 @@
 package com.iisquare.fs.app.flink.stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.iisquare.fs.app.flink.core.FlinkCheckpointUtil;
 import com.iisquare.fs.app.flink.core.FlinkRunner;
 import com.iisquare.fs.app.flink.core.FlinkTypes;
 import com.iisquare.fs.app.flink.serialization.KafkaDeserialization;
@@ -61,7 +62,7 @@ public class KafkaSourceNode extends AbstractKafkaSource<DataStream<JsonNode>> {
         if (!runner.isBatch()) {
             String commitMode = options.path("commitMode").asText("");
             if ("CHECKPOINT".equalsIgnoreCase(commitMode)
-                    && !runner.diagram().at("/checkpoint/enabled").asBoolean(false)) {
+                    && !FlinkCheckpointUtil.enabled(runner.diagram())) {
                 throw new IllegalArgumentException(
                         "Kafka 提交策略为 CHECKPOINT 时必须先启用任务级检查点");
             }

@@ -19,6 +19,7 @@ import ElementUtil from '@/utils/ElementUtil';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import RowDataDetail from '@/views/bi/components/RowDataDetail.vue';
 import ButtonCopy from '@/components/Button/ButtonCopy.vue';
+import { validateConnectionContract } from '@/designer/BIDag/contract';
 
 const route = useRoute()
 const router = useRouter()
@@ -187,7 +188,91 @@ watch(() => [diagram.value.engine, diagram.value.model], () => {
   }
 })
 
-const options: any = {}
+type FlowContractIssue = {
+  edge: any
+  sourceName: string
+  targetName: string
+  sourceType: string
+  targetType: string
+  message: string
+  suggestions: string[]
+}
+
+const flowContractIssues = (): FlowContractIssue[] => {
+  const graph = flowRef.value?.flow?.graph
+  if (!graph) return []
+  const issues: FlowContractIssue[] = []
+  for (const edge of graph.getEdges()) {
+    const source = edge.getSourceCell?.()
+    const target = edge.getTargetCell?.()
+    if (!source || !target) continue
+    const sourceData = source.getData?.() ?? {}
+    const targetData = target.getData?.() ?? {}
+    const sourceType = String(sourceData.type ?? '')
+    const targetType = String(targetData.type ?? '')
+    const check = validateConnectionContract(sourceType, targetType)
+    if (check.valid) continue
+    issues.push({
+      edge,
+      sourceName: String(sourceData.name ?? source.id),
+      targetName: String(targetData.name ?? target.id),
+      sourceType,
+      targetType,
+      message: check.message ?? '节点输入输出格式不兼容',
+      suggestions: check.suggestions ?? [],
+    })
+  }
+  return issues
+}
+
+const markContractIssues = () => {
+  const invalid = new Set(flowContractIssues().map(issue => issue.edge.id))
+  const graph = flowRef.value?.flow?.graph
+  if (!graph) return []
+  for (const edge of graph.getEdges()) {
+    const line = edge.attr?.('line') ?? {}
+    if (!invalid.has(edge.id)) {
+      if ('#f56c6c' === line.stroke) {
+        edge.attr('line/stroke', '#A2B1C3')
+        edge.attr('line/targetMarker/stroke', '#A2B1C3')
+      }
+      continue
+    }
+    edge.attr('line/stroke', '#f56c6c')
+    edge.attr('line/targetMarker/stroke', '#f56c6c')
+  }
+  return flowContractIssues()
+}
+
+const warnContractIssues = (issues = flowContractIssues(), title = '当前编排存在格式不兼容的连线') => {
+  if (!issues.length) return false
+  const first = issues[0]
+  const suggestion = first.suggestions[0] ? `。建议：${first.suggestions[0]}` : ''
+  const message = `${title}：${first.sourceName} → ${first.targetName}，${first.message}${suggestion}`
+  tips.value.text = message
+  ElMessage.warning({ message, duration: 8000, showClose: true })
+  return true
+}
+
+const ensureFlowContracts = (action: string) => {
+  const issues = markContractIssues()
+  if (!issues.length) return true
+  warnContractIssues(issues, `无法${action}`)
+  return false
+}
+
+const options: any = {
+  validateConnection ({ sourceCell, targetCell }: any) {
+    const sourceType = String(sourceCell?.getData?.()?.type ?? '')
+    const targetType = String(targetCell?.getData?.()?.type ?? '')
+    return validateConnectionContract(sourceType, targetType)
+  },
+  onConnectionRejected (result: any) {
+    const message = `无法连接：${result.message}${result.suggestions?.length ? `。建议：${result.suggestions[0]}` : ''}`
+    tips.value.text = message
+    ElMessage.warning({ message, duration: 6000, showClose: true })
+  },
+}
 const handleDragStart = (event: any, widget: any) => {
   flowRef.value.flow.startDrag(event, widget)
 }
@@ -222,7 +307,10 @@ const handleReload = () => {
     flowRef.value.flow.fromJSON(data.content?.cells ?? [])
     restoreLegacyNodeScale()
     resetHistory()
-    nextTick(() => { loadingDiagram = false })
+    nextTick(() => {
+      loadingDiagram = false
+      warnContractIssues(markContractIssues())
+    })
   }).catch(() => {}).finally(() => {
     loading.value = false
   })
@@ -371,7 +459,10 @@ const applyImport = (text: string) => {
     restoreLegacyNodeScale()
     resetHistory()
     activeItem.value = {}
-    nextTick(() => { loadingDiagram = false })
+    nextTick(() => {
+      loadingDiagram = false
+      warnContractIssues(markContractIssues())
+    })
     ElMessage.success('导入完成，保存后生效')
     if (unknown.length) {
       ElMessage.warning(`其中 ${unknown.length} 个节点类型当前版本不支持，导入后可能无法正常显示`)
@@ -385,6 +476,7 @@ const handleRun = () => {
     return
   }
   if (!ensureEngineSupport('运行')) return
+  if (!ensureFlowContracts('运行')) return
   ElementUtil.confirm('确认提交该编排作业？').then(() => {
     loading.value = true
     saveDiagram()
@@ -408,6 +500,7 @@ const handleDebug = async () => {
     return
   }
   if (!ensureEngineSupport('调试')) return
+  if (!ensureFlowContracts('调试')) return
   loading.value = true
   const started = Date.now()
   const nodeLabel = activeItem.value.data?.name || activeItem.value.id

@@ -24,6 +24,7 @@ public class SparkRunner extends DAGRunner {
             "Neo4jSource",
             "OntologySource",
             "ExcelSource",
+            "HttpSource",
             "Jar"
     );
 

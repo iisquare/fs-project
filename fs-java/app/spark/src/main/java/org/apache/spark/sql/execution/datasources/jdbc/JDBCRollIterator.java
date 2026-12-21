@@ -1,5 +1,6 @@
 package org.apache.spark.sql.execution.datasources.jdbc;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.iisquare.fs.app.spark.helper.JDBCHelper;
 import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.base.core.util.FileUtil;
@@ -7,6 +8,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.spark.Partition;
 import org.apache.spark.TaskContext;
 import org.apache.spark.sql.Row;
+import org.apache.spark.sql.jdbc.JdbcDialect;
+import org.apache.spark.sql.jdbc.JdbcDialects;
 import scala.Function0;
 import scala.collection.AbstractIterator;
 
@@ -15,6 +18,8 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.HashSet;
+import java.util.Set;
 
 @Slf4j
 public class JDBCRollIterator extends AbstractIterator<Row> implements Closeable {
@@ -29,17 +34,66 @@ public class JDBCRollIterator extends AbstractIterator<Row> implements Closeable
     Connection conn;
     Row latest = null;
     String[] pks = new String[]{"id"};
+    String[] quotedPks;
+    Object[] startAfter;
 
     public JDBCRollIterator(JDBCRollRDD rdd, Partition thePart, TaskContext context) {
         this.rdd = rdd;
         this.thePart = thePart;
         this.context = context;
-        conn = rdd.getConnection.apply(thePart.index());
         String roll = (String) rdd.options.parameters().getOrElse("roll", (Function0<String>) () -> "");
         String[] pks = DPUtil.explode(",", roll);
         if (pks.length > 0) {
             this.pks = pks;
         }
+        JdbcDialect dialect = JdbcDialects.get(rdd.url);
+        String[] schemaFields = rdd.schema.fieldNames();
+        String[] resolvedPks = new String[this.pks.length];
+        Set<String> unique = new HashSet<>();
+        for (int index = 0; index < this.pks.length; index++) {
+            String resolved = null;
+            for (String field : schemaFields) {
+                if (field.equalsIgnoreCase(this.pks[index])) {
+                    if (null != resolved && !resolved.equals(field)) {
+                        throw new IllegalArgumentException("游标分页的遍历字段匹配到多个结果列：" + this.pks[index]);
+                    }
+                    resolved = field;
+                }
+            }
+            if (null == resolved) {
+                throw new IllegalArgumentException("游标分页的遍历字段不存在于查询结果：" + this.pks[index]);
+            }
+            if (!unique.add(resolved)) {
+                throw new IllegalArgumentException("游标分页的遍历字段重复：" + resolved);
+            }
+            resolvedPks[index] = resolved;
+        }
+        this.pks = resolvedPks;
+        quotedPks = new String[this.pks.length];
+        for (int index = 0; index < this.pks.length; index++) {
+            quotedPks[index] = dialect.quoteIdentifier(this.pks[index]);
+        }
+        String rollStartAfter = (String) rdd.options.parameters().getOrElse(
+                "rollStartAfter", (Function0<String>) () -> "");
+        startAfter = parseStartAfter(rollStartAfter);
+        conn = rdd.getConnection.apply(thePart.index());
+    }
+
+    private Object[] parseStartAfter(String text) {
+        if (DPUtil.empty(text)) return null;
+        JsonNode node = DPUtil.parseJSON(text);
+        if (null == node || !node.isArray() || node.size() != pks.length) {
+            throw new IllegalArgumentException("游标分页的起始位置必须包含全部遍历字段的值");
+        }
+        Object[] values = new Object[pks.length];
+        for (int index = 0; index < pks.length; index++) {
+            JsonNode value = node.get(index);
+            if (null == value || value.isNull() || !value.isValueNode()) {
+                throw new IllegalArgumentException("游标分页的起始位置字段值不能为空：" + pks[index]);
+            }
+            values[index] = DPUtil.toJSON(value, Object.class);
+        }
+        return values;
     }
 
     @Override
@@ -65,7 +119,7 @@ public class JDBCRollIterator extends AbstractIterator<Row> implements Closeable
     public Row next() {
         try {
             latest = JDBCHelper.row(rs, rdd.schema);
-            return latest;
+            return rdd.project(latest);
         } catch (SQLException e) {
             throw new RuntimeException(e);
         }
@@ -73,10 +127,16 @@ public class JDBCRollIterator extends AbstractIterator<Row> implements Closeable
 
     public boolean take() throws SQLException {
         FileUtil.close(rs, stmt);
+        String cursorWhere;
+        if (null == latest) {
+            cursorWhere = JDBCHelper.pkWhere(startAfter, pks, quotedPks);
+        } else {
+            cursorWhere = JDBCHelper.pkWhere(latest, pks, quotedPks);
+        }
         StringBuilder sb = new StringBuilder();
-        sb.append("select * from ").append(rdd.options.tableOrQuery()).append(" where ");
-        sb.append(JDBCHelper.pkWhere(latest, pks));
-        sb.append(" order by ").append(DPUtil.implode(", ", pks)).append(" limit ").append(rdd.options.batchSize()).append(";");
+        sb.append("select * from ").append(rdd.options.tableOrQuery()).append(" where (");
+        sb.append(cursorWhere);
+        sb.append(") order by ").append(DPUtil.implode(", ", quotedPks)).append(" limit ").append(rdd.options.batchSize()).append(";");
         String sql = sb.toString();
         log.debug(sql);
         stmt = conn.prepareStatement(sql);

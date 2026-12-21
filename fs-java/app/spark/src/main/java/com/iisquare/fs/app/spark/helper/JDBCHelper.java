@@ -132,13 +132,43 @@ public class JDBCHelper implements Closeable {
     }
 
     public static String pkWhere(Row row, String... pks) {
+        return pkWhere(row, pks, pks);
+    }
+
+    /**
+     * 生成复合字段的游标条件。rowFields 用于读取上一行值，sqlFields 用于按方言引用列名。
+     */
+    public static String pkWhere(Row row, String[] rowFields, String[] sqlFields) {
         if (null == row) return "1 = 1";
+        if (null == rowFields || null == sqlFields || rowFields.length != sqlFields.length) {
+            throw new IllegalArgumentException("游标字段数量不一致");
+        }
+        Object[] values = new Object[rowFields.length];
+        for (int i = 0; i < rowFields.length; i++) {
+            values[i] = row.getAs(rowFields[i]);
+        }
+        return pkWhere(values, rowFields, sqlFields);
+    }
+
+    /**
+     * 按给定游标值生成复合字段条件，所有行均严格位于该游标之后。
+     */
+    public static String pkWhere(Object[] values, String[] valueFields, String[] sqlFields) {
+        if (null == values) return "1 = 1";
+        if (null == valueFields || null == sqlFields
+                || values.length != valueFields.length || values.length != sqlFields.length) {
+            throw new IllegalArgumentException("游标字段数量不一致");
+        }
         List<String> list = new ArrayList<>();
-        for (int i = 0; i < pks.length; i++) {
+        for (int i = 0; i < values.length; i++) {
             List<String> items = new ArrayList<>();
             for (int j = 0; j <= i; j++) {
-                String text = SQLUtil.escape(DPUtil.parseString(row.getAs(pks[i])));
-                items.add(String.format("%s %s '%s'", pks[j], j == i ? ">" : "=", text));
+                Object value = values[j];
+                if (null == value) {
+                    throw new IllegalArgumentException("游标字段不能为空：" + valueFields[j]);
+                }
+                String text = SQLUtil.escape(DPUtil.parseString(value));
+                items.add(String.format("%s %s '%s'", sqlFields[j], j == i ? ">" : "=", text));
             }
             list.add(String.format("(%s)", DPUtil.implode(" AND ", items)));
         }

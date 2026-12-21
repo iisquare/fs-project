@@ -216,6 +216,13 @@ public abstract class DAGRunner implements Serializable {
     }
 
     /**
+     * 引擎可在执行前校验节点之间的逻辑数据格式契约。
+     * 默认不限制，具体引擎按自己的节点语义覆盖。
+     */
+    protected void validate(Map<String, DAGNode<?>> nodes) {
+    }
+
+    /**
      * 将节点输出转换为JSON，子类可覆写以支持引擎特有的数据集预览
      */
     protected JsonNode describe(DAGNode<?> node) {
@@ -337,6 +344,7 @@ public abstract class DAGRunner implements Serializable {
         Map<String, DAGNode<?>> items = items(diagram.at("/nodes"));
         JsonNode edges = edges(diagram.at("/nodes"), diagram.at("/edges"));
         Map<String, DAGNode<?>> nodes = relations(items, edges);
+        validate(nodes);
         if (isDebug() && !nodes.containsKey(debugId)) {
             throw new DAGException("调试目标节点不存在：" + debugId);
         }

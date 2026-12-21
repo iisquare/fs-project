@@ -5,7 +5,6 @@ import com.iisquare.fs.app.spark.demo.DemoSink;
 import org.apache.spark.SparkConf;
 import org.apache.spark.api.java.function.MapFunction;
 import org.apache.spark.sql.*;
-import org.apache.spark.sql.catalyst.encoders.RowEncoder;
 import org.apache.spark.sql.types.DataTypes;
 
 import java.util.Arrays;
@@ -27,7 +26,7 @@ public class JD2CKJob {
                 }
             }
             return RowFactory.create(arr);
-        }, RowEncoder.encoderFor(DataTypes.createStructType(Arrays.asList(
+        }, Encoders.row(DataTypes.createStructType(Arrays.asList(
                 DataTypes.createStructField("name", DataTypes.StringType, false),
                 DataTypes.createStructField("mail", DataTypes.StringType, false),
                 DataTypes.createStructField("phone", DataTypes.StringType, false),

@@ -3,6 +3,7 @@ package com.iisquare.fs.app.flink.stream;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.app.flink.core.FlinkTypes;
+import com.iisquare.fs.app.flink.sink.AbstractBatchSink;
 import com.iisquare.fs.app.flink.util.FlinkSinkUtil;
 import com.iisquare.fs.app.flink.util.FlinkUtil;
 import com.iisquare.fs.base.core.util.DPUtil;
@@ -16,9 +17,8 @@ import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.InsertOneModel;
 import com.mongodb.client.model.ReplaceOneModel;
 import com.mongodb.client.model.WriteModel;
-import org.apache.flink.configuration.Configuration;
+import org.apache.flink.api.connector.sink2.WriterInitContext;
 import org.apache.flink.streaming.api.datastream.DataStream;
-import org.apache.flink.streaming.api.functions.sink.RichSinkFunction;
 import org.bson.Document;
 import org.bson.conversions.Bson;
 
@@ -30,7 +30,7 @@ import java.util.Locale;
 import java.util.stream.Collectors;
 
 /**
- * MongoDB 写入节点，流批统一按缓冲区执行 bulkWrite。
+ * MongoDB 写入节点，流批统一按批大小和刷新超时执行 bulkWrite。
  */
 public class MongoSinkNode extends AbstractMongoSink<Void> {
 
@@ -40,6 +40,7 @@ public class MongoSinkNode extends AbstractMongoSink<Void> {
     private String operationType;
     private List<String> idFields;
     private int batchSize;
+    private long flushInterval;
 
     @Override
     public DAGType<Void> outputType() {
@@ -63,6 +64,9 @@ public class MongoSinkNode extends AbstractMongoSink<Void> {
         operationType = options.at("/operationType").asText("update").toLowerCase(Locale.ROOT);
         idFields = fields(options.at("/idFieldList").asText(""));
         batchSize = Math.max(1, options.at("/batchSize").asInt(1000));
+        long configuredInterval = options.at("/flushInterval").asLong(5000L);
+        flushInterval = configuredInterval <= 0L
+                ? 5000L : Math.min(86400000L, configuredInterval);
         if (DPUtil.empty(uri) || DPUtil.empty(database) || DPUtil.empty(collection)) {
             return false;
         }
@@ -79,8 +83,8 @@ public class MongoSinkNode extends AbstractMongoSink<Void> {
         DataStream<Object> stream = FlinkUtil.union(inputs());
         if (null == stream) return null;
         FlinkSinkUtil.object(stream)
-                .addSink(new MongoWriter(uri, database, collection, operationType,
-                        idFields, batchSize))
+                .sinkTo(new MongoSink(uri, database, collection, operationType,
+                        idFields, batchSize, flushInterval))
                 .name(getClass().getSimpleName())
                 .setParallelism(parallelism);
         return null;
@@ -94,65 +98,84 @@ public class MongoSinkNode extends AbstractMongoSink<Void> {
                 .toList();
     }
 
-    private static final class MongoWriter extends RichSinkFunction<ObjectNode> {
+    private static final class MongoSink extends AbstractBatchSink<ObjectNode> {
 
         private final String uri;
         private final String database;
         private final String collection;
         private final String operationType;
         private final List<String> idFields;
-        private final int batchSize;
 
-        private transient MongoClient client;
-        private transient MongoCollection<Document> target;
-        private transient List<WriteModel<Document>> rows;
-
-        private MongoWriter(String uri, String database, String collection,
-                            String operationType, List<String> idFields, int batchSize) {
+        private MongoSink(String uri, String database, String collection,
+                          String operationType, List<String> idFields,
+                          int batchSize, long flushInterval) {
+            super(batchSize, flushInterval);
             this.uri = uri;
             this.database = database;
             this.collection = collection;
             this.operationType = operationType;
             this.idFields = idFields;
-            this.batchSize = batchSize;
         }
 
         @Override
-        public void open(Configuration parameters) {
+        protected BatchWriter<ObjectNode> newWriter(
+                WriterInitContext context, int batchSize, long flushInterval) {
+            return new MongoWriter(context, uri, database, collection, operationType,
+                    idFields, batchSize, flushInterval);
+        }
+    }
+
+    private static final class MongoWriter extends AbstractBatchSink.BatchWriter<ObjectNode> {
+
+        private final String uri;
+        private final String database;
+        private final String collection;
+        private final String operationType;
+        private final List<String> idFields;
+
+        private transient MongoClient client;
+        private transient MongoCollection<Document> target;
+
+        private MongoWriter(WriterInitContext context, String uri, String database,
+                            String collection, String operationType, List<String> idFields,
+                            int batchSize, long flushInterval) {
+            super(context, batchSize, flushInterval);
+            this.uri = uri;
+            this.database = database;
+            this.collection = collection;
+            this.operationType = operationType;
+            this.idFields = idFields;
+        }
+
+        @Override
+        protected void openWriter() {
             client = MongoClients.create(uri);
             target = client.getDatabase(database).getCollection(collection);
-            rows = new ArrayList<>(batchSize);
         }
 
         @Override
-        public void invoke(ObjectNode value, Context context) {
-            if (null == value) return;
-            Document document = Document.parse(DPUtil.stringify(value));
-            if ("insert".equals(operationType)) {
-                rows.add(new InsertOneModel<>(document));
-            } else {
-                List<Bson> conditions = idFields.stream()
-                        .map(field -> Filters.eq(field, document.get(field)))
-                        .collect(Collectors.toList());
-                Bson filter = conditions.size() == 1
-                        ? conditions.get(0) : Filters.and(conditions);
-                rows.add(new ReplaceOneModel<>(filter, document, new com.mongodb.client.model.ReplaceOptions().upsert(true)));
+        protected void writeBatch(List<ObjectNode> batch) {
+            List<WriteModel<Document>> operations = new ArrayList<>(batch.size());
+            for (ObjectNode value : batch) {
+                Document document = Document.parse(DPUtil.stringify(value));
+                if ("insert".equals(operationType)) {
+                    operations.add(new InsertOneModel<>(document));
+                } else {
+                    List<Bson> conditions = idFields.stream()
+                            .map(field -> Filters.eq(field, document.get(field)))
+                            .collect(Collectors.toList());
+                    Bson filter = conditions.size() == 1
+                            ? conditions.get(0) : Filters.and(conditions);
+                    operations.add(new ReplaceOneModel<>(filter, document,
+                            new com.mongodb.client.model.ReplaceOptions().upsert(true)));
+                }
             }
-            if (rows.size() >= batchSize) flush();
+            target.bulkWrite(operations, new BulkWriteOptions().ordered(false));
         }
 
         @Override
-        public void close() {
-            try {
-                if (null != rows && !rows.isEmpty()) flush();
-            } finally {
-                if (null != client) client.close();
-            }
-        }
-
-        private void flush() {
-            target.bulkWrite(rows, new BulkWriteOptions().ordered(false));
-            rows.clear();
+        protected void closeWriter() {
+            if (null != client) client.close();
         }
     }
 }

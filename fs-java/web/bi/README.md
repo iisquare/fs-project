@@ -219,6 +219,25 @@ Flink 节点调试会执行到目标节点，并通过 Flink Collect Sink 返回
   `LIMIT $limit` 时保留语句自身的参数约束。
 - 正常作业提交不注入上述限制。
 
+### 关系型数据库读取
+
+`JDBCSource` 在 Spark 下支持两种读取模式：
+
+- 普通查询：使用 Spark 原生 `jdbc`，可配置分区字段和分区数并行读取。
+- 游标分页：使用项目内置的 `jdbc-roll`，按遍历字段排序并逐页读取。适合大表、
+  单次结果集过大或长查询容易超时的场景。
+
+游标分页固定单分区，不能同时配置 Spark 分区字段或分区数。遍历字段按填写顺序生成
+复合游标条件，必须唯一、非空、可排序，通常使用主键，并建议建立联合索引。
+默认每页读取 1000 条。多配置遍历在多组参数分别生成查询后，仍可对每次查询使用游标分页。
+字符串参数在 SQL 中需要自行保留引号，例如 `tenant_id = '#{tenantId}'`。
+
+游标分页支持可选的 `rollStartAfter` 起始位置，用于传入上次处理到的遍历字段值并增量续跑。
+该位置按遍历字段顺序比较，只读取严格位于其后的记录，不会再次读取游标所指的那一行。
+单字段可配置 `{"id":100}`；复合游标必须为每个遍历字段提供非空值，例如
+`{"tenant_id":"A","id":100}`。各值可使用上游参数，例如 `{"id":"#{lastId}"}`；
+留空时从查询结果的第一条记录开始。
+
 ### 数据写入节点
 
 `ConsoleSink`、`JDBCSink`、`MongoSink`、`Neo4jSink`、`OntologySink`、`ElasticsearchSink`
@@ -428,7 +447,7 @@ fs:
    `updateExclude=created_time`。
 
 - `OfficialSiteCleanTransform`：识别科技、工信、发改、人社等政府官方渠道，
-  生成域名、子目录、类别和官方标识，并按一级目录聚合入口。
+  生成站点名称、域名、子目录、入口地址和类别，并按一级目录聚合入口。
 - 清洗 Transform 直接输出 `fs_site_entry` 的目标字段；通用 JDBC Sink
   按 `domain + path` 执行 upsert。Spider 同步不经过 Spark，
   而是在“网站资产”页面或 `/siteBackend/sync/spider` 接口中由 `site.backend`

@@ -13,10 +13,10 @@ import org.apache.spark.api.java.function.ForeachPartitionFunction;
 import org.apache.spark.sql.AnalysisException;
 import org.apache.spark.sql.Column;
 import org.apache.spark.sql.Dataset;
+import org.apache.spark.sql.Encoders;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.RowFactory;
 import org.apache.spark.sql.SparkSession;
-import org.apache.spark.sql.catalyst.encoders.RowEncoder;
 import org.apache.spark.sql.functions;
 import org.apache.spark.sql.types.DataTypes;
 import org.apache.spark.sql.types.StructField;
@@ -212,7 +212,7 @@ public class MongoTests implements Serializable {
                 RowFactory.create(1, "a", time, time),
                 RowFactory.create(2, "b", time, time),
                 RowFactory.create(3, "c", time, time)
-        ), RowEncoder.encoderFor(DataTypes.createStructType(Arrays.asList(
+        ), Encoders.row(DataTypes.createStructType(Arrays.asList(
                 DataTypes.createStructField("_id", DataTypes.IntegerType, false),
                 DataTypes.createStructField("name", DataTypes.StringType, false),
                 DataTypes.createStructField("createdTime", DataTypes.LongType, false),

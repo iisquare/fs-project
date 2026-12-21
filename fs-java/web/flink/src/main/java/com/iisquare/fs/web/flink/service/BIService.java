@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.app.flink.FlinkApplication;
+import com.iisquare.fs.app.flink.core.FlinkCheckpointUtil;
 import com.iisquare.fs.app.flink.core.FlinkRunner;
 import com.iisquare.fs.app.flink.util.FlinkUtil;
 import com.iisquare.fs.base.core.util.ApiUtil;
@@ -16,6 +17,7 @@ import com.iisquare.fs.base.dag.util.DAGUtil;
 import com.iisquare.fs.web.flink.client.FlinkClusterClient;
 import org.apache.flink.api.common.JobExecutionResult;
 import org.apache.flink.core.execution.JobClient;
+import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -93,9 +95,12 @@ public class BIService {
         nodes.putAll(batch);
         nodes.putAll(stream);
         // 批处理与流处理共用 DataStream API，执行环境按处理模式选择
+        // 流作业的检查点、存储目录和取消策略属于单个作业，不能污染复用的执行环境。
+        StreamExecutionEnvironment environment = "stream".equals(model) || !DPUtil.empty(debugId)
+                ? flinkService.newEnvironment(model) : flinkService.environment(model);
+        FlinkCheckpointUtil.configure(environment, diagram);
         FlinkRunner runner = new FlinkRunner(
-                DPUtil.empty(debugId) ? flinkService.environment(model) : flinkService.newEnvironment(model),
-                diagram, nodes);
+                environment, diagram, nodes);
         try {
             if (!DPUtil.empty(debugId)) {
                 long started = System.currentTimeMillis();

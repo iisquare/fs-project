@@ -278,9 +278,10 @@ const handleDelete = () => {
   column-gap: 18px;
 }
 
-.form-grid :deep(.el-form-item) {
+.site-form .form-grid :deep(.el-form-item) {
   min-width: 0;
-  margin-bottom: 18px;
+  /* 校验提示绝对定位在控件下方，需要保留下边距，避免被下一行控件遮挡 */
+  margin-bottom: 24px;
 }
 
 .form-grid :deep(.el-input-number),
@@ -305,7 +306,7 @@ const handleDelete = () => {
   width: 100%;
 }
 
-.form-grid-last :deep(.el-form-item) {
+.site-form .form-grid-last :deep(.el-form-item) {
   margin-bottom: 4px;
 }
 

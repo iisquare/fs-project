@@ -14,6 +14,8 @@ import TipText from '@/components/Layout/TipText.vue'
 import FieldMapEditor from './FieldMapEditor.vue'
 import TableBrowser from './TableBrowser.vue'
 import ExcelFilePicker from './ExcelFilePicker.vue'
+import HttpNodeProperty from './HttpNodeProperty.vue'
+import { contractFor, shapeLabel } from './contract'
 
 const model: any = defineModel()
 const tips: any = defineModel('tips', { type: null })
@@ -44,6 +46,43 @@ const formFields = computed(() => fields.value.filter((field: any) => {
 const nodeGuide = computed(() => {
   const type = model.value?.data?.type
   return (props.config?.nodeGuides ?? {})[type] ?? null
+})
+const nodeContract = computed(() => contractFor(model.value?.data?.type))
+const guideCodeLines = computed(() =>
+  String(nodeGuide.value?.exampleCode ?? '').split('\n'))
+
+const copyGuideCode = async () => {
+  const code = String(nodeGuide.value?.exampleCode ?? '')
+  if (!code) return
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(code)
+    } else {
+      const textarea = document.createElement('textarea')
+      textarea.value = code
+      textarea.style.position = 'fixed'
+      textarea.style.opacity = '0'
+      document.body.appendChild(textarea)
+      try {
+        textarea.select()
+        if (!document.execCommand('copy')) throw new Error('浏览器不支持复制')
+      } finally {
+        document.body.removeChild(textarea)
+      }
+    }
+    ElMessage.success('示例代码已复制')
+  } catch (error: any) {
+    ElMessage.error(error?.message || '复制失败，请手动选择代码')
+  }
+}
+
+const httpKind = computed<'config' | 'source' | 'sink' | null>(() => {
+  switch (model.value?.data?.type) {
+    case 'APIConfig': return 'config'
+    case 'HttpSource': return 'source'
+    case 'HttpSink': return 'sink'
+    default: return null
+  }
 })
 
 const fieldHelps = computed(() => formFields.value.filter((field: any) => field.help))
@@ -139,6 +178,11 @@ const options = computed(() => {
       && !model.value.data.options.collection
       && model.value.data.options.index) {
     model.value.data.options.collection = model.value.data.options.index
+  }
+  // 历史数据库读取节点没有读取模式，按普通 JDBC 查询展示，保持原行为
+  if (model.value.data.type === 'JDBCSource'
+      && !['query', 'roll'].includes(model.value.data.options.readMode)) {
+    model.value.data.options.readMode = 'query'
   }
   return model.value.data.options
 })
@@ -574,7 +618,36 @@ const loadMappingSchema = async () => {
         </el-form-item>
       </property-section>
 
-      <property-section v-if="fields.length" title="参数配置" :reset-key="model.id">
+      <property-section v-if="nodeContract" title="数据格式" :reset-key="model.id">
+        <div class="node-contract">
+          <div class="node-contract__port">
+            <span>输入</span>
+            <el-tag size="small" :type="'none' === nodeContract.input ? 'info' : 'success'">
+              {{ shapeLabel(nodeContract.input) }}
+            </el-tag>
+            <small>{{ nodeContract.inputText }}</small>
+          </div>
+          <div class="node-contract__arrow">→</div>
+          <div class="node-contract__port">
+            <span>输出</span>
+            <el-tag size="small" :type="'windowBatch' === nodeContract.output ? 'warning' : 'info'">
+              {{ shapeLabel(nodeContract.output) }}
+            </el-tag>
+            <small>{{ nodeContract.outputText }}</small>
+          </div>
+          <p>{{ nodeContract.description }}</p>
+        </div>
+      </property-section>
+
+      <HttpNodeProperty
+        v-if="httpKind"
+        v-model="options"
+        :kind="httpKind"
+        :engine="context?.engine"
+        :reset-key="model.id"
+        :methods="config.httpMethods || []"
+        :body-types="config.httpBodyTypes || []" />
+      <property-section v-else-if="fields.length" title="参数配置" :reset-key="model.id">
           <div v-if="model.data.type === 'ExcelSource'" class="excel-source-settings">
             <el-form-item label="文件存储">
               <ExcelFilePicker v-model="options" />
@@ -597,12 +670,31 @@ const loadMappingSchema = async () => {
             </el-form-item>
           </div>
           <el-form-item
-            :label="['mapping', 'sql'].includes(field.component) ? undefined : field.label"
+            :label="['mapping', 'sql', 'buttonGroup'].includes(field.component) ? undefined : field.label"
+            :class="{ 'inline-choice-form-item': field.component === 'buttonGroup' }"
             v-for="field in formFields"
             :key="field.key"
           >
-            <el-switch v-if="field.component === 'switch'" v-model="options[field.key]" />
-            <el-input-number v-else-if="field.component === 'number'" v-model="options[field.key]" :controls="false" />
+            <div v-if="field.component === 'buttonGroup'" class="inline-choice-field">
+              <strong class="inline-choice-field__title">{{ field.label }}</strong>
+              <el-radio-group v-model="options[field.key]" :size="field.size">
+                <el-radio-button
+                  v-for="item in field.options"
+                  :key="optionValue(item)"
+                  :value="optionValue(item)"
+                >{{ optionLabel(item) }}</el-radio-button>
+              </el-radio-group>
+            </div>
+            <el-switch v-else-if="field.component === 'switch'" v-model="options[field.key]" />
+            <el-input-number
+              v-else-if="field.component === 'number'"
+              v-model="options[field.key]"
+              :controls="false"
+              :min="field.min"
+              :max="field.max"
+              :step="field.step"
+              :precision="field.precision"
+            />
             <form-select
               v-else-if="field.component === 'datasource'"
               :model-value="options[field.key]"
@@ -630,7 +722,12 @@ const loadMappingSchema = async () => {
               :disabled="!options.ontologyId"
               clearable
             />
-            <el-select v-else-if="field.component === 'select'" v-model="options[field.key]" clearable :placeholder="field.placeholder">
+            <el-select
+              v-else-if="field.component === 'select'"
+              v-model="options[field.key]"
+              :clearable="field.clearable !== false"
+              :placeholder="field.placeholder"
+            >
               <el-option
                 v-for="item in field.options"
                 :key="optionValue(item)"
@@ -765,7 +862,28 @@ const loadMappingSchema = async () => {
             <ul v-if="nodeGuide.points?.length">
               <li v-for="point in nodeGuide.points" :key="point">{{ point }}</li>
             </ul>
-            <code v-if="nodeGuide.example">{{ nodeGuide.example }}</code>
+            <div v-if="nodeGuide.example || nodeGuide.exampleCode" class="node-guide__example">
+              <div v-if="nodeGuide.example" class="node-guide__sample">
+                <span>使用示例</span>
+                <p>{{ nodeGuide.example }}</p>
+              </div>
+              <div v-if="nodeGuide.exampleCode" class="node-guide__code-card">
+                <div class="node-guide__code-head">
+                  <strong>{{ nodeGuide.exampleTitle || '示例代码' }}</strong>
+                  <el-button text size="small" @click="copyGuideCode">复制代码</el-button>
+                </div>
+                <div class="node-guide__code-body">
+                  <div
+                    v-for="(line, index) in guideCodeLines"
+                    :key="index"
+                    class="node-guide__code-line"
+                  >
+                    <span class="node-guide__line-number">{{ index + 1 }}</span>
+                    <code>{{ line || ' ' }}</code>
+                  </div>
+                </div>
+              </div>
+            </div>
           </template>
           <div v-if="fieldHelps.length" class="node-guide__fields">
             <strong>字段说明</strong>
@@ -814,6 +932,30 @@ const loadMappingSchema = async () => {
       align-items: center;
       gap: 8px;
     }
+  }
+}
+
+.inline-choice-form-item {
+  margin-bottom: 14px;
+}
+
+.inline-choice-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+
+  &__title {
+    flex: none;
+    color: var(--el-text-color-regular);
+    font-size: var(--el-font-size-base);
+    font-weight: 400;
+    line-height: 1.4;
+  }
+
+  :deep(.el-radio-group) {
+    flex: none;
   }
 }
 
@@ -890,17 +1032,102 @@ const loadMappingSchema = async () => {
     line-height: 1.65;
   }
 
-  code {
-    display: block;
-    margin-top: 6px;
-    padding: 5px 7px;
-    border-radius: 4px;
-    color: var(--el-color-primary-dark-2);
-    background: var(--el-bg-color);
-    font-family: var(--el-font-family-mono, monospace);
+  &__example {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 9px;
+  }
+
+  &__sample {
+    padding: 7px 8px;
+    border: 1px solid var(--el-color-primary-light-7);
+    border-radius: 5px;
+    background: rgb(255 255 255 / 70%);
+
+    > span {
+      display: inline-block;
+      margin-bottom: 3px;
+      color: var(--el-color-primary-dark-2);
+      font-size: 11px;
+      font-weight: 600;
+    }
+  }
+
+  &__code-card {
+    overflow: hidden;
+    border: 1px solid #1f2937;
+    border-radius: 7px;
+    background: #111827;
+    box-shadow: 0 2px 8px rgb(15 23 42 / 16%);
+  }
+
+  &__code-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px 6px 10px;
+    border-bottom: 1px solid rgb(148 163 184 / 18%);
+    background: #172033;
+
+    strong {
+      color: #dbeafe;
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    :deep(.el-button) {
+      height: 24px;
+      padding: 0 7px;
+      color: #93c5fd;
+      font-size: 11px;
+
+      &:hover {
+        color: #bfdbfe;
+        background: rgb(147 197 253 / 12%);
+      }
+    }
+  }
+
+  &__code-body {
+    overflow: hidden;
+    padding: 7px 0;
+  }
+
+  &__code-line {
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr);
+    align-items: start;
+    padding-right: 9px;
+    font-family: var(--el-font-family-mono, ui-monospace, monospace);
     font-size: 11px;
-    line-height: 1.55;
-    white-space: normal;
+    line-height: 1.65;
+
+    &:hover {
+      background: rgb(147 197 253 / 8%);
+    }
+
+    code {
+      display: block;
+      min-width: 0;
+      margin: 0;
+      padding: 0;
+      color: #e5edf8;
+      background: transparent;
+      font: inherit;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  &__line-number {
+    padding-right: 8px;
+    color: #64748b;
+    font-family: var(--el-font-family-mono, ui-monospace, monospace);
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    user-select: none;
   }
 
   &__fields {
@@ -931,6 +1158,51 @@ const loadMappingSchema = async () => {
       margin: 0;
       color: var(--el-text-color-secondary);
     }
+  }
+}
+
+.node-contract {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 6px;
+  width: 100%;
+  font-size: 12px;
+
+  &__port {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    min-width: 0;
+    padding: 8px;
+    border: 1px solid var(--el-border-color-lighter);
+    border-radius: 6px;
+    background: var(--el-fill-color-extra-light);
+
+    > span {
+      color: var(--el-text-color-secondary);
+      font-size: 11px;
+    }
+
+    small {
+      color: var(--el-text-color-secondary);
+      font-size: 11px;
+      line-height: 1.55;
+    }
+  }
+
+  &__arrow {
+    align-self: center;
+    color: var(--el-text-color-placeholder);
+  }
+
+  p {
+    grid-column: 1 / -1;
+    margin: 2px 0 0;
+    color: var(--el-text-color-secondary);
+    font-size: 11px;
+    line-height: 1.6;
   }
 }
 </style>

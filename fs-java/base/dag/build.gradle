@@ -4,6 +4,12 @@ dependencies {
     api group: 'com.mysql', name: 'mysql-connector-j', version: mysqlVersion
 
     api group: 'commons-cli', name: 'commons-cli', version: cliVersion
+    // 供外部 JAR 节点复用的数据源客户端生命周期与连接池配置。
+    api group: 'com.zaxxer', name: 'HikariCP', version: '5.1.0'
+    api group: 'org.mongodb', name: 'mongodb-driver-sync', version: mongodbVersion
+    api group: 'org.elasticsearch.client', name: 'elasticsearch-rest-client', version: elasticVersion
+    api group: 'org.neo4j.driver', name: 'neo4j-java-driver', version: neo4jVersion
 
     testImplementation project(':base:test')
+    testImplementation group: 'com.h2database', name: 'h2', version: '2.2.224'
 }

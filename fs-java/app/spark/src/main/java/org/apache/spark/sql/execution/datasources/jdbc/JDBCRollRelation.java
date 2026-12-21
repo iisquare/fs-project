@@ -5,17 +5,13 @@ import org.apache.spark.SparkContext;
 import org.apache.spark.rdd.RDD;
 import org.apache.spark.sql.Row;
 import org.apache.spark.sql.SparkSession;
-import org.apache.spark.sql.connector.expressions.filter.Predicate;
 import org.apache.spark.sql.jdbc.JdbcDialect;
 import org.apache.spark.sql.jdbc.JdbcDialects;
 import org.apache.spark.sql.sources.Filter;
 import org.apache.spark.sql.types.StructField;
 import org.apache.spark.sql.types.StructType;
 
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
-import java.util.stream.Collectors;
 
 public class JDBCRollRelation extends JDBCRelation {
 
@@ -33,33 +29,30 @@ public class JDBCRollRelation extends JDBCRelation {
     }
 
     @Override
+    public Filter[] unhandledFilters(Filter[] filters) {
+        // 当前游标读取器不把 Spark 过滤条件写入分页 SQL，必须交由 Spark 上层执行
+        return filters;
+    }
+
+    @Override
     public RDD<Row> buildScan(String[] requiredColumns, Filter[] filters) {
-        List<Predicate> predicates;
-        if (jdbcOptions.pushDownPredicate()) {
-            predicates = Arrays.stream(filters).map(Filter::toV2).collect(Collectors.toList());
-        } else {
-            predicates = new ArrayList<>();
-        }
         return scanTable(
                 sparkSession.sparkContext(),
                 schema,
                 requiredColumns,
-                predicates.toArray(new Predicate[0]),
                 parts,
                 jdbcOptions);
     }
 
     public static RDD<Row> scanTable(
-            SparkContext sc, StructType schema, String[] requiredColumns, Predicate[] predicates, Partition[] parts, JDBCOptions options) {
+            SparkContext sc, StructType schema, String[] requiredColumns, Partition[] parts, JDBCOptions options) {
         String url = options.url();
         JdbcDialect dialect = JdbcDialects.get(url);
-        String[] quotedColumns = Arrays.stream(requiredColumns).map(dialect::quoteIdentifier).toArray(String[]::new);
         return new JDBCRollRDD(
                 sc,
                 dialect.createConnectionFactory(options),
-                pruneSchema(schema, requiredColumns),
-                quotedColumns,
-                predicates,
+                schema,
+                requiredColumns,
                 parts,
                 url,
                 options

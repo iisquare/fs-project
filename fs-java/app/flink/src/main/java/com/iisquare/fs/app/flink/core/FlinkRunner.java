@@ -39,7 +39,7 @@ import java.util.concurrent.TimeoutException;
  */
 public class FlinkRunner extends DAGRunner {
 
-    private static final List<String> LIMIT_SOURCES = Arrays.asList("JDBCSource", "Jar");
+    private static final List<String> LIMIT_SOURCES = Arrays.asList("JDBCSource", "HttpSource", "Jar");
     private static final int DEFAULT_DEBUG_TIMEOUT_MS = 10000;
     private static final int DEBUG_IDLE_TIMEOUT_MS = 1000;
     private final StreamExecutionEnvironment environment;
@@ -70,6 +70,11 @@ public class FlinkRunner extends DAGRunner {
 
     public boolean isBatch() {
         return "batch".equals(diagram.at("/model").asText(""));
+    }
+
+    @Override
+    protected void validate(Map<String, DAGNode<?>> nodes) {
+        FlinkContractUtil.validate(nodes);
     }
 
     public int debugLimit() {

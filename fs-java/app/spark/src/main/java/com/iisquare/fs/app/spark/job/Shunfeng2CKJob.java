@@ -7,7 +7,6 @@ import org.apache.spark.SparkConf;
 import org.apache.spark.api.java.function.FilterFunction;
 import org.apache.spark.api.java.function.MapFunction;
 import org.apache.spark.sql.*;
-import org.apache.spark.sql.catalyst.encoders.RowEncoder;
 import org.apache.spark.sql.types.DataTypes;
 
 import java.util.Arrays;
@@ -22,7 +21,7 @@ public class Shunfeng2CKJob {
         data = data.map((MapFunction<Row, Row>) row -> {
             List<String> strings = DPUtil.matcher("VALUES \\(N'(.*?)', N'(.*?)', N'(.*?)', N'(.*?)', N'(.*?)', N'(.*?)'\\)", row.getString(0), true);
             return RowFactory.create(strings.subList(1, strings.size()).toArray(new Object[0]));
-        }, RowEncoder.encoderFor(DataTypes.createStructType(Arrays.asList(
+        }, Encoders.row(DataTypes.createStructType(Arrays.asList(
                 DataTypes.createStructField("name", DataTypes.StringType, false),
                 DataTypes.createStructField("phone", DataTypes.StringType, false),
                 DataTypes.createStructField("province", DataTypes.StringType, false),

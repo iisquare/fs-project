@@ -72,7 +72,6 @@ public class OfficialSiteCleanTransformNode extends DAGTransform<Dataset<Row>> {
                 .withColumn("site_sub_category", category)
                 .withColumn("site_domain", domain)
                 .withColumn("site_path", path)
-                .withColumn("official", lit(1))
                 .filter(category.isNotNull())
                 .filter(domain.rlike("(^|\\.)gov\\.cn$|(^|\\.)gov\\.com\\.cn$"));
         Column now = current_timestamp().cast("long");
@@ -81,13 +80,10 @@ public class OfficialSiteCleanTransformNode extends DAGTransform<Dataset<Row>> {
                 col("site_domain").alias("domain"),
                 col("site_path").alias("path"),
                 col("site_url").alias("url"),
-                when(col("site_path").equalTo("/"), lit("portal")).otherwise(lit("subdir")).alias("entry_type"),
                 lit("government").alias("category"),
                 col("site_sub_category").alias("sub_category"),
                 lit(0).alias("parent_id"),
                 lit(0).alias("level"),
-                col("official"),
-                lit("fs_spider_index").alias("collection"),
                 lit("utf-8").alias("charset"),
                 lit("spark").alias("source"),
                 lit("fs_spider_index").alias("source_collection"),

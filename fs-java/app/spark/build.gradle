@@ -82,6 +82,7 @@ dependencies {
     implementation group: 'org.apache.poi', name: 'poi-ooxml', version: poiVersion
 
     testImplementation project(':base:test')
+    testImplementation group: 'com.h2database', name: 'h2', version: '2.2.224'
 }
 
 jar {
