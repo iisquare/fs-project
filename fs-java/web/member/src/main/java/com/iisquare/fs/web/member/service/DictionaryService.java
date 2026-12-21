@@ -12,6 +12,7 @@ import com.iisquare.fs.web.member.dao.DictionaryDao;
 import com.iisquare.fs.web.member.entity.Dictionary;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 
@@ -114,12 +115,108 @@ public class DictionaryService extends JPAServiceBase {
             return cb.and(predicates.toArray(new Predicate[0]));
         }).orElse(null);
         if (null == ancestor || 1 != ancestor.getStatus()) return result;
+        String keyword = DPUtil.trim(DPUtil.parseString(param.get("keyword")));
+        if (!DPUtil.empty(keyword)) {
+            return searchOptions(ancestor, keyword, param);
+        }
         String parentId = DPUtil.parseString(param.get("parentId")); // 若非空，则为级联选择中的单一层级
         ArrayNode tree = tree(DPUtil.buildMap(
                 "ancestorId", ancestor.getId(), "parentId", parentId, "status", 1, "sort", param.get("sort")
         ), DPUtil.buildMap());
         result = formatOptions(tree);
         return result;
+    }
+
+    /**
+     * 级联选择器的远程检索。返回命中节点及其完整祖先链，由前端按树形路径展示和选择。
+     * 搜索结果与逐级浏览保持相同范围：同一启用字典、启用节点、同一祖先关系。
+     */
+    private ArrayNode searchOptions(Dictionary ancestor, String keyword, Map<?, ?> param) {
+        int limit = Math.min(100, Math.max(1, DPUtil.parseInt(param.get("limit"), 50)));
+        String like = "%" + keyword.toLowerCase(Locale.ROOT)
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_") + "%";
+        Sort sort = Sort.by(Sort.Order.desc("sort"), Sort.Order.asc("pinyin"), Sort.Order.asc("id"));
+        List<Dictionary> matches = dictionaryDao.findAll((Specification<Dictionary>) (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("ancestorId"), ancestor.getId()));
+            predicates.add(cb.equal(root.get("status"), 1));
+            predicates.add(cb.or(
+                    cb.like(cb.lower(root.<String>get("name")), like, '\\'),
+                    cb.like(cb.lower(root.<String>get("pinyin")), like, '\\'),
+                    cb.like(cb.lower(root.<String>get("content")), like, '\\')
+            ));
+            return cb.and(predicates.toArray(new Predicate[0]));
+        }, PageRequest.of(0, limit, sort)).getContent();
+        if (matches.isEmpty()) return DPUtil.arrayNode();
+
+        Map<Integer, Dictionary> ancestorMap = loadAncestorDictionary(matches);
+        ArrayNode result = DPUtil.arrayNode();
+        for (Dictionary match : matches) {
+            List<Dictionary> path = resolveEnabledPath(match, ancestor.getId(), ancestorMap);
+            if (null == path) continue;
+            ObjectNode node = formatOption(match);
+            ArrayNode ancestors = node.putArray("ancestors");
+            for (Dictionary item : path) {
+                ancestors.add(formatOption(item));
+            }
+            result.add(node);
+        }
+        return result;
+    }
+
+    private Map<Integer, Dictionary> loadAncestorDictionary(List<Dictionary> matches) {
+        Map<Integer, Dictionary> result = new HashMap<>();
+        Set<Integer> pending = new LinkedHashSet<>();
+        for (Dictionary item : matches) {
+            if (null != item.getParentId() && item.getParentId() > 0) pending.add(item.getParentId());
+        }
+        while (!pending.isEmpty()) {
+            Set<Integer> next = new LinkedHashSet<>();
+            for (Dictionary item : dictionaryDao.findAllById(pending)) {
+                if (result.putIfAbsent(item.getId(), item) != null) continue;
+                Integer parentId = item.getParentId();
+                if (null != parentId && parentId > 0 && !result.containsKey(parentId)) next.add(parentId);
+            }
+            pending = next;
+        }
+        return result;
+    }
+
+    /**
+     * 只返回可从根级逐级访问到的节点，避免越权穿透到禁用或已断链的父级。
+     */
+    private List<Dictionary> resolveEnabledPath(
+            Dictionary item, Integer ancestorId, Map<Integer, Dictionary> ancestorMap) {
+        List<Dictionary> path = new ArrayList<>();
+        Set<Integer> visited = new HashSet<>();
+        Integer parentId = item.getParentId();
+        while (null != parentId && parentId > 0) {
+            if (!visited.add(parentId)) return null;
+            Dictionary parent = ancestorMap.get(parentId);
+            if (null == parent || !Objects.equals(parent.getAncestorId(), ancestorId)
+                    || !Objects.equals(parent.getStatus(), 1)) {
+                return null;
+            }
+            path.add(parent);
+            parentId = parent.getParentId();
+        }
+        if (null != parentId && parentId < 0) return null;
+        Collections.reverse(path);
+        return path;
+    }
+
+    private ObjectNode formatOption(Dictionary dictionary) {
+        ObjectNode node = DPUtil.objectNode();
+        String content = dictionary.getContent();
+        if (DPUtil.empty(content)) content = String.valueOf(dictionary.getId());
+        node.put("id", dictionary.getId());
+        node.put("parentId", dictionary.getParentId());
+        node.put("label", dictionary.getName());
+        node.put("value", content);
+        node.put("leaf", Objects.equals(dictionary.getLeaf(), 1));
+        return node;
     }
 
     public ArrayNode tree(Map<?, ?> param, Map<?, ?> args) {

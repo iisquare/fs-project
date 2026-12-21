@@ -3,29 +3,6 @@ TRUNCATE TABLE `fs_member_application`;
 TRUNCATE TABLE `fs_member_menu`;
 TRUNCATE TABLE `fs_member_resource`;
 SET FOREIGN_KEY_CHECKS=1;
--- MySQL dump 10.13  Distrib 8.0.42, for Linux (x86_64)
---
--- Host: wsl    Database: fs_project
--- ------------------------------------------------------
--- Server version	9.5.0
-
-/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
-/*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
-/*!40101 SET @OLD_COLLATION_CONNECTION=@@COLLATION_CONNECTION */;
-/*!50503 SET NAMES utf8mb4 */;
-/*!40103 SET @OLD_TIME_ZONE=@@TIME_ZONE */;
-/*!40103 SET TIME_ZONE='+00:00' */;
-/*!40014 SET @OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS, UNIQUE_CHECKS=0 */;
-/*!40014 SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */;
-/*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
-/*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
-
---
--- Dumping data for table `fs_member_application`
---
-
-LOCK TABLES `fs_member_application` WRITE;
-/*!40000 ALTER TABLE `fs_member_application` DISABLE KEYS */;
 INSERT INTO `fs_member_application` VALUES (1,'admin','后台管理','home','/','',0,1,'是否可访问后台',1528081670164,1,1584590104125,1);
 INSERT INTO `fs_member_application` VALUES (2,'member','用户中心','User','/member/index/index','',0,1,'帐号、角色、资源、菜单、配置',1528081670164,1,1736157706223,1);
 INSERT INTO `fs_member_application` VALUES (26,'spider','数据采集','layout.spider','/spider/index/index','',0,1,'网页爬虫、节点信息、模板管理',1585195421330,1,1764317952329,1);
@@ -44,16 +21,7 @@ INSERT INTO `fs_member_application` VALUES (305,'kg','知识图谱','layout.know
 INSERT INTO `fs_member_application` VALUES (306,'auth','鉴权中心','Promotion','/auth/index/index','',0,2,'资源权限、数据权限、授权日志',1742262571109,1,1744774472388,1);
 INSERT INTO `fs_member_application` VALUES (307,'worker','消息队列','','','',0,1,'',1788918645617,1,1788918645617,1);
 INSERT INTO `fs_member_application` VALUES (308,'agent','智能体','ai.robot','/agent/index/index','',100,1,'智能体应用、模型对话、知识库、插件管理',1789300000000,1,1789300000000,1);
-INSERT INTO `fs_member_application` VALUES (309,'siteBackend','网站资产','OfficeBuilding','/siteBackend/setting/site','',10,1,'网站入口、子目录站点与黑白名单统一管理',1794195502000,1,1794195502000,1);
-/*!40000 ALTER TABLE `fs_member_application` ENABLE KEYS */;
-UNLOCK TABLES;
-
---
--- Dumping data for table `fs_member_menu`
---
-
-LOCK TABLES `fs_member_menu` WRITE;
-/*!40000 ALTER TABLE `fs_member_menu` DISABLE KEYS */;
+INSERT INTO `fs_member_application` VALUES (309,'siteBackend','网站资产','OfficeBuilding','/siteBackend/asset/site','',10,1,'网站入口、子目录站点与黑白名单统一管理',1794195502000,1,1794195502000,1);
 INSERT INTO `fs_member_menu` VALUES (3,'仪表盘','后台管理:仪表盘',1,0,'Briefcase','/dashboard','',0,1,'',1584599943309,1,1735873792352,1);
 INSERT INTO `fs_member_menu` VALUES (4,'工作台','后台管理:仪表盘:工作台',1,3,'','/dashboard/workplace','',0,1,'',1584600104943,1,1735875975648,1);
 INSERT INTO `fs_member_menu` VALUES (6,'用户管理','用户中心:用户管理',2,0,'User','/member/user','',0,1,'',1584600290726,1,1736987371703,1);
@@ -207,7 +175,6 @@ INSERT INTO `fs_member_menu` VALUES (186,'Excel','商业智能:数据准备:Exce
 INSERT INTO `fs_member_menu` VALUES (187,'API','商业智能:数据准备:API',31,29,'','/bi/data/api','',0,1,'',1786324591530,1,1786324591530,1);
 INSERT INTO `fs_member_menu` VALUES (188,'SQL查询','商业智能:智能报表:SQL查询',31,37,'','/bi/olap/sql','',0,1,'',1786955197000,1,1786955197000,1);
 INSERT INTO `fs_member_menu` VALUES (189,'RPC日志','服务管理:定时任务:RPC日志',301,104,'','/server/cron/rpcLog','',0,1,'',1788425088935,1,1788425088935,1);
-INSERT INTO `fs_member_menu` VALUES (432,'RPC作业','服务管理:定时任务:RPC作业',301,104,'','/server/cron/rpcJob','',0,1,'',1795603200000,1,1795603200000,1);
 INSERT INTO `fs_member_menu` VALUES (190,'系统配置','商业智能:系统配置',31,0,'Setting','/bi/setting','',0,1,'',1788501072225,1,1788501072225,1);
 INSERT INTO `fs_member_menu` VALUES (191,'服务状态','商业智能:系统配置:服务状态',31,190,'','/bi/setting/state','',0,1,'',1788501093084,1,1788501093084,1);
 INSERT INTO `fs_member_menu` VALUES (192,'数据主题','商业智能:数据准备:数据主题',31,29,'','/bi/data/theme','',0,1,'',1788753600000,1,1788753600000,1);
@@ -248,18 +215,12 @@ INSERT INTO `fs_member_menu` VALUES (425,'更新统计','智能体:客户端:更
 INSERT INTO `fs_member_menu` VALUES (426,'运行维护','后台管理:数据治理:系统设置:运行维护',157,119,'Tool','/govern/setting/state','',20,1,'',1761190000000,1,1761190000000,1);
 INSERT INTO `fs_member_menu` VALUES (427,'大屏模板','商业智能:智能报表:大屏模板',31,37,'','/bi/olap/dashboardTemplate','',20,1,'定义大屏全局布局和组件默认样式',1793692800000,1,1793692800000,1);
 INSERT INTO `fs_member_menu` VALUES (428,'代理服务','数据采集:采集配置:代理服务',26,175,'','/spider/setting/proxy','',20,1,'代理渠道、代理分组与运行统计',1793750400000,1,1793785276773,1);
-INSERT INTO `fs_member_menu` VALUES (429,'网站资产','网站资产',309,0,'OfficeBuilding','/siteBackend/setting/site','',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_menu` VALUES (430,'入口与名单','网站资产:入口与名单',309,429,'','/siteBackend/setting/site','',0,1,'',1794195502000,1,1794195502000,1);
+INSERT INTO `fs_member_menu` VALUES (429,'网站资产','网站资产:网站资产',309,0,'OfficeBuilding','/siteBackend/asset','',10,1,'',1794195502000,1,1797489172769,1);
+INSERT INTO `fs_member_menu` VALUES (430,'入口与名单','网站资产:网站资产:入口与名单',309,429,'','/siteBackend/asset/site','',0,1,'',1794195502000,1,1794195502000,1);
 INSERT INTO `fs_member_menu` VALUES (431,'API Key','智能体:系统配置:API Key',308,414,'','/agent/apiKey/list','',90,1,'',1794556800000,1,1794394047373,1);
-/*!40000 ALTER TABLE `fs_member_menu` ENABLE KEYS */;
-UNLOCK TABLES;
-
---
--- Dumping data for table `fs_member_resource`
---
-
-LOCK TABLES `fs_member_resource` WRITE;
-/*!40000 ALTER TABLE `fs_member_resource` DISABLE KEYS */;
+INSERT INTO `fs_member_menu` VALUES (432,'RPC作业','服务管理:定时任务:RPC作业',301,104,'','/server/cron/rpcJob','',0,1,'',1795603200000,1,1795603200000,1);
+INSERT INTO `fs_member_menu` VALUES (433,'地域管理','网站资产:网站资产:地域管理',309,429,'','/siteBackend/asset/region','',1,1,'省、市、区县行政区划维护',1797319413000,1,1797319413000,1);
+INSERT INTO `fs_member_menu` VALUES (434,'同步任务','网站资产:网站资产:同步任务',309,429,'','/siteBackend/asset/sync','',10,1,'网站入口分批同步与进度监控',1797386922000,1,1797386922000,1);
 INSERT INTO `fs_member_resource` VALUES (3,'菜单','用户中心:菜单',2,0,'member','menu','',0,1,'',1528081696180,1,1584590110517,1);
 INSERT INTO `fs_member_resource` VALUES (4,'资源','用户中心:资源',2,0,'member','resource','',0,1,'',1528081721468,1,1584590139693,1);
 INSERT INTO `fs_member_resource` VALUES (5,'角色','用户中心:角色',2,0,'member','role','',0,1,'',1528081764195,1,1584590159965,1);
@@ -633,39 +594,24 @@ INSERT INTO `fs_member_resource` VALUES (469,'网站入口','网站资产:网站
 INSERT INTO `fs_member_resource` VALUES (470,'添加','网站资产:网站入口:添加',309,469,'backend','siteEntry','add',1,1,'',1794195502000,1,1794195502000,1);
 INSERT INTO `fs_member_resource` VALUES (471,'修改','网站资产:网站入口:修改',309,469,'backend','siteEntry','modify',2,1,'',1794195502000,1,1794195502000,1);
 INSERT INTO `fs_member_resource` VALUES (472,'删除','网站资产:网站入口:删除',309,469,'backend','siteEntry','delete',3,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (473,'访问规则','网站资产:访问规则',309,0,'backend','accessRule','',4,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (474,'添加','网站资产:访问规则:添加',309,473,'backend','accessRule','add',1,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (475,'修改','网站资产:访问规则:修改',309,473,'backend','accessRule','modify',2,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (476,'删除','网站资产:访问规则:删除',309,473,'backend','accessRule','delete',3,1,'',1794195502000,1,1794195502000,1);
+INSERT INTO `fs_member_resource` VALUES (473,'入口黑名单','网站资产:入口黑名单',309,0,'backend','siteBlacklist','',4,1,'',1794195502000,1,1794195502000,1);
+INSERT INTO `fs_member_resource` VALUES (474,'添加','网站资产:入口黑名单:添加',309,473,'backend','siteBlacklist','add',1,1,'',1794195502000,1,1794195502000,1);
+INSERT INTO `fs_member_resource` VALUES (475,'修改','网站资产:入口黑名单:修改',309,473,'backend','siteBlacklist','modify',2,1,'',1794195502000,1,1794195502000,1);
+INSERT INTO `fs_member_resource` VALUES (476,'删除','网站资产:入口黑名单:删除',309,473,'backend','siteBlacklist','delete',3,1,'',1794195502000,1,1794195502000,1);
 INSERT INTO `fs_member_resource` VALUES (477,'同步采集','网站资产:同步采集',309,0,'backend','siteSync','',5,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (478,'info','网站资产:网站入口:详情',309,469,'backend','siteEntry','info',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (479,'list','网站资产:网站入口:列表',309,469,'backend','siteEntry','list',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (480,'search','网站资产:网站入口:检索',309,469,'backend','siteEntry','search',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (481,'config','网站资产:网站入口:配置',309,469,'backend','siteEntry','config',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (482,'info','网站资产:访问规则:详情',309,473,'backend','accessRule','info',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (483,'list','网站资产:访问规则:列表',309,473,'backend','accessRule','list',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (484,'config','网站资产:访问规则:配置',309,473,'backend','accessRule','config',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (485,'stats','网站资产:系统状态',309,0,'backend','siteSystem','stats',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (486,'mongoSample','网站资产:采集索引样例',309,0,'backend','siteSystem','mongoSample',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (487,'rebuildSearch','网站资产:重建检索索引',309,0,'backend','siteSystem','rebuildSearch',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (488,'spider','网站资产:同步采集:执行',309,0,'backend','siteSync','spider',10,1,'',1794195502000,1,1794195502000,1);
-INSERT INTO `fs_member_resource` VALUES (493,'网站域名','网站资产:网站入口:网站域名',309,469,'backend','siteEntry','domains',10,1,'域名黑名单维护的网站域名选项',1794211258000,1,1794211258000,1);
+INSERT INTO `fs_member_resource` VALUES (485,'系统维护','网站资产:系统维护',309,0,'backend','siteSystem','',10,1,'',1794195502000,1,1794195502000,1);
+INSERT INTO `fs_member_resource` VALUES (487,'重建检索索引','网站资产:系统维护:重建检索索引',309,485,'backend','siteSystem','rebuildSearch',1,1,'',1794195502000,1,1794195502000,1);
+INSERT INTO `fs_member_resource` VALUES (488,'执行采集','网站资产:同步采集:执行采集',309,477,'backend','siteSync','spider',1,1,'',1794195502000,1,1794195502000,1);
 INSERT INTO `fs_member_resource` VALUES (494,'API Key','智能体:API Key',308,0,'agent','apiKey','',0,1,'',1794556800000,1,1794556800000,1);
 INSERT INTO `fs_member_resource` VALUES (495,'添加','智能体:API Key:添加',308,494,'agent','apiKey','add',0,1,'',1794556800000,1,1794556800000,1);
 INSERT INTO `fs_member_resource` VALUES (496,'修改','智能体:API Key:修改',308,494,'agent','apiKey','modify',0,1,'',1794556800000,1,1794556800000,1);
 INSERT INTO `fs_member_resource` VALUES (497,'删除','智能体:API Key:删除',308,494,'agent','apiKey','delete',0,1,'',1794556800000,1,1794556800000,1);
 INSERT INTO `fs_member_resource` VALUES (498,'运行','商业智能:数据加工:运行',31,32,'bi','diagram','run',0,1,'提交、调试和重新运行数据加工作业',1795050839000,1,1795050839000,1);
 INSERT INTO `fs_member_resource` VALUES (499,'清理历史','商业智能:作业:清理历史',31,430,'bi','job','delete',0,1,'清理未被管控或恢复链引用的历史运行记录',1795622400000,1,1795622400000,1);
-/*!40000 ALTER TABLE `fs_member_resource` ENABLE KEYS */;
-UNLOCK TABLES;
-/*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
-
-/*!40101 SET SQL_MODE=@OLD_SQL_MODE */;
-/*!40014 SET FOREIGN_KEY_CHECKS=@OLD_FOREIGN_KEY_CHECKS */;
-/*!40014 SET UNIQUE_CHECKS=@OLD_UNIQUE_CHECKS */;
-/*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
-/*!40101 SET CHARACTER_SET_RESULTS=@OLD_CHARACTER_SET_RESULTS */;
-/*!40101 SET COLLATION_CONNECTION=@OLD_COLLATION_CONNECTION */;
-/*!40111 SET SQL_NOTES=@OLD_SQL_NOTES */;
-
--- Dump completed on 2026-11-19  9:20:16
+INSERT INTO `fs_member_resource` VALUES (500,'地域管理','网站资产:地域管理',309,0,'backend','dimRegion','',6,1,'',1797319413000,1,1797319413000,1);
+INSERT INTO `fs_member_resource` VALUES (501,'添加','网站资产:地域管理:添加',309,500,'backend','dimRegion','add',1,1,'',1797319413000,1,1797319413000,1);
+INSERT INTO `fs_member_resource` VALUES (502,'修改','网站资产:地域管理:修改',309,500,'backend','dimRegion','modify',2,1,'',1797319413000,1,1797319413000,1);
+INSERT INTO `fs_member_resource` VALUES (503,'删除','网站资产:地域管理:删除',309,500,'backend','dimRegion','delete',3,1,'',1797319413000,1,1797319413000,1);
+INSERT INTO `fs_member_resource` VALUES (508,'页面解析','数据采集:调试工具:页面解析',26,510,'spider','tool','parse',0,1,'允许调用 Spider 页面解析调试接口',1797835061000,0,1797835798000,0);
+INSERT INTO `fs_member_resource` VALUES (509,'运行状态','数据采集:调试工具:运行状态',26,510,'spider','tool','state',1,1,'允许查看 Spider 运行节点状态',1797835061000,0,1797835798000,0);
+INSERT INTO `fs_member_resource` VALUES (510,'调试工具','数据采集:调试工具',26,0,'spider','tool','',0,1,'Spider 页面解析与运行状态调试权限',1797835061000,0,1797835061000,0);

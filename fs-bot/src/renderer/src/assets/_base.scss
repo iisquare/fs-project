@@ -3,6 +3,8 @@
   --title-bar-height: 24px;
   /* 标题栏与窗口顶部的留白：按钮组不贴着窗口上沿 */
   --title-bar-offset: 0px;
+  /* 品牌标志（BrandLogo）：桌面图标去掉深色底后的纯标志，浅色主题取同色系的深一档，白底可见 */
+  --brand-logo-color: #1289b3;
 
   --ev-c-white: #ffffff;
   --ev-c-white-soft: #f8f8f8;
@@ -54,6 +56,8 @@ html {
 
 html.dark {
   color-scheme: dark;
+  /* 深色主题：直接使用桌面图标徽章上的亮色标志 */
+  --brand-logo-color: #9feaf9;
   /* 蓝灰层级：页面、卡片、弹层依次抬升，避免纯黑背景与控件边界形成生硬切口。 */
   --el-bg-color-page: #0f1115;
   --el-bg-color: #171a21;

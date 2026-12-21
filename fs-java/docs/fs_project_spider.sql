@@ -160,8 +160,8 @@ CREATE TABLE `fs_spider_proxy_group` (
   `id` int NOT NULL AUTO_INCREMENT,
   `name` varchar(255) NOT NULL DEFAULT '',
   `code` varchar(64) NOT NULL DEFAULT '',
-  `channel_id` int NOT NULL DEFAULT '0',
-  `protocol` varchar(16) NOT NULL DEFAULT 'http',
+  `channel_ids` varchar(1024) NOT NULL DEFAULT '',
+  `protocol` varchar(16) NOT NULL DEFAULT '',
   `region` varchar(255) NOT NULL DEFAULT '',
   `strategy` varchar(32) NOT NULL DEFAULT 'round_robin',
   `batch_size` int NOT NULL DEFAULT '1',
@@ -182,7 +182,6 @@ CREATE TABLE `fs_spider_proxy_group` (
   `updated_uid` int NOT NULL DEFAULT '0',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_proxy_group_code` (`code`),
-  KEY `idx_proxy_group_channel` (`channel_id`),
   KEY `idx_proxy_group_status` (`status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -275,7 +274,6 @@ CREATE TABLE `fs_spider_template` (
   `proxy_group_id` int NOT NULL DEFAULT '0',
   `proxy_mode` varchar(16) NOT NULL DEFAULT 'none',
   `state_mode` varchar(16) NOT NULL DEFAULT 'none',
-  `state_key` varchar(255) NOT NULL DEFAULT '',
   `state_ttl` int NOT NULL DEFAULT '0',
   `params` longtext CHARACTER SET utf8mb3 COLLATE utf8mb3_general_ci NOT NULL,
   `content` longtext NOT NULL,

@@ -1,6 +1,8 @@
-# CLAUDE.md
+# fs-bot Development Reference
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file preserves the detailed fs-bot architecture, contracts, and implementation
+conventions. `AGENTS.md` is the mandatory entry point; read the relevant sections here
+on demand before changing the corresponding subsystem.
 
 ## Project Overview
 

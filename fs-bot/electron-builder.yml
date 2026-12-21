@@ -21,6 +21,9 @@ nsis:
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
   include: build/installer.nsh
+  # 安装包 / 卸载程序图标：显式指向 build/icon.ico，避免回退到默认图标
+  installerIcon: icon.ico
+  uninstallerIcon: icon.ico
 mac:
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:

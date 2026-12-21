@@ -358,13 +358,7 @@ onBeforeUnmount(() => {
     <header class="site-nav">
       <a class="site-brand" href="#top" aria-label="返回页面顶部" @click.prevent="scrollToSection('top')">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 48 48">
-            <circle cx="24" cy="24" r="3.3" />
-            <ellipse cx="24" cy="24" rx="8.2" ry="17.5" transform="rotate(48 24 24)" />
-            <ellipse cx="24" cy="24" rx="8.2" ry="17.5" transform="rotate(-48 24 24)" />
-            <circle class="brand-node" cx="38.2" cy="34.3" r="2.4" />
-            <circle class="brand-node" cx="9.8" cy="34.3" r="2.4" />
-          </svg>
+          <layout-icon name="layout.logo" class="brand-logo" />
         </span>
         <span class="brand-copy">
           <strong>fs-bot</strong>
@@ -780,13 +774,7 @@ onBeforeUnmount(() => {
     <footer class="site-footer">
       <div class="site-brand site-brand--footer">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 48 48">
-            <circle cx="24" cy="24" r="3.3" />
-            <ellipse cx="24" cy="24" rx="8.2" ry="17.5" transform="rotate(48 24 24)" />
-            <ellipse cx="24" cy="24" rx="8.2" ry="17.5" transform="rotate(-48 24 24)" />
-            <circle class="brand-node" cx="38.2" cy="34.3" r="2.4" />
-            <circle class="brand-node" cx="9.8" cy="34.3" r="2.4" />
-          </svg>
+          <layout-icon name="layout.logo" class="brand-logo" />
         </span>
         <span class="brand-copy"><strong>fs-bot</strong><small>智能体工作台</small></span>
       </div>
@@ -861,22 +849,13 @@ $lime: #dff29a;
   border-radius: 11px;
   box-shadow: 0 8px 20px rgb(16 23 34 / 18%);
 
-  svg {
-    width: 32px;
-    height: 32px;
-    fill: none;
-    stroke: $cyan;
-    stroke-width: 1.8;
-  }
-
-  circle:first-child {
-    fill: $cyan;
-    stroke: none;
-  }
-
-  .brand-node {
-    fill: $night;
-    stroke: $cyan;
+  /* 与 fs-bot 桌面图标同一枚标志：深色圆角底上的亮色标志。
+     用横向 logo.svg：图形自带贴边（viewBox 953x824，图形占满宽度），
+     font-size 就是图形宽度；取徽章的 85%，与桌面图标里标志占徽章的比例一致
+     （桌面图标：图形 431/510 ≈ 0.845，左右各留 3px、上下各留 5px） */
+  .brand-logo {
+    font-size: 34px;
+    color: var(--fs-brand-color-light);
   }
 }
 
@@ -2590,8 +2569,9 @@ $lime: #dff29a;
     height: 32px;
     border-radius: 9px;
 
-    svg {
-      width: 26px;
+    .brand-logo {
+      /* 32px 徽章对应 27px 字形（85% 比例，同页头） */
+      font-size: 27px;
     }
   }
 

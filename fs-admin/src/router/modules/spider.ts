@@ -35,7 +35,7 @@ export const layouts = [{
     component: () => import('@/views/spider/schedule/ack.vue')
   }, {
     path: '/spider/tool/parse',
-    meta: { title: '页面解析' },
+    meta: { title: '页面解析', permit: ['spider:tool:parse'] },
     component: () => import('@/views/spider/tool/parse.vue')
   }]
 }]

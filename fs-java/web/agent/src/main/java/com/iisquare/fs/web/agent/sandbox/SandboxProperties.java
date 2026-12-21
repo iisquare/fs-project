@@ -12,7 +12,7 @@ public class SandboxProperties {
     private String controlUrl;
     @Value("${fs.agent.sandbox.controlToken:}")
     private String controlToken;
-    @Value("${fs.agent.sandbox.fileBaseUrl:http://host.k3d.internal:7812}")
+    @Value("${fs.agent.sandbox.fileBaseUrl:http://hostmachine:7812}")
     private String fileBaseUrl;
     @Value("${fs.agent.sandbox.fileFetchBaseUrl:http://127.0.0.1:7812}")
     private String fileFetchBaseUrl;

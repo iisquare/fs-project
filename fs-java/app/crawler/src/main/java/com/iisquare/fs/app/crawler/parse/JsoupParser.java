@@ -9,13 +9,14 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 
-import java.lang.reflect.Method;
 import java.util.*;
 
 /**
  * <a href="https://jsoup.org/cookbook/extracting-data/selector-syntax">Use selector-syntax to find elements</a>
  */
 public class JsoupParser extends Parser {
+
+    private static final int MAX_PIPELINE_DEPTH = 32;
 
     public static final String PROTOCOL = "jsoup"; // 标识符
 
@@ -84,31 +85,206 @@ public class JsoupParser extends Parser {
     }
 
     public Object invoke(Object dom, JsonNode expression) throws Exception {
+        return invoke(dom, expression, 0);
+    }
+
+    private Object invoke(Object dom, JsonNode expression, int depth) throws Exception {
         if (null == expression || !TYPE_METHOD.equals(expression.get("type").asText())) return dom;
-        List<Class> classes = new ArrayList<>();
+        if (depth >= MAX_PIPELINE_DEPTH) {
+            throw new IllegalArgumentException("method pipeline exceeds maximum depth " + MAX_PIPELINE_DEPTH);
+        }
+        if (null == dom) {
+            throw new IllegalArgumentException("cannot invoke a method on null");
+        }
+        String name = expression.path("name").asText();
         List<Object> params = new ArrayList<>();
-        Iterator<JsonNode> iterator = expression.get("parameters").elements();
+        JsonNode parameters = expression.get("parameters");
+        if (null == parameters || !parameters.isArray()) {
+            throw new IllegalArgumentException("method " + name + " has invalid parameters");
+        }
+        Iterator<JsonNode> iterator = parameters.elements();
         while (iterator.hasNext()) {
             JsonNode parameter = iterator.next();
-            String type= parameter.get("valueType").asText();
+            String type = parameter.path("valueType").asText();
             switch (type) {
                 case TYPE_STRING:
-                    classes.add(String.class);
-                    params.add(parameter.get("value").asText());
+                    params.add(parameter.path("value").asText());
                     break;
                 case TYPE_NUMBER:
-                    classes.add(int.class);
-                    params.add(Integer.valueOf(parameter.get("value").asText()));
+                    try {
+                        params.add(Integer.valueOf(parameter.path("value").asText()));
+                    } catch (NumberFormatException e) {
+                        throw new IllegalArgumentException("method " + name + " has an invalid number parameter", e);
+                    }
                     break;
                 default:
-                    throw new Exception("parameter's type " + type + " not supported");
+                    throw new IllegalArgumentException("parameter type " + type + " is not supported");
             }
         }
-        Method method = dom.getClass().getMethod(expression.get("name").asText(), classes.toArray(new Class[0]));
-        dom = method.invoke(dom, params.toArray(new Object[0]));
-        if (expression.has("pipeline")) return invoke(dom, expression.get("pipeline"));
+        dom = evaluate(dom, name, params);
+        if (expression.has("pipeline")) {
+            if (!(dom instanceof Element) && !(dom instanceof Elements)) {
+                throw new IllegalArgumentException("method " + name + " returns a value that cannot be chained");
+            }
+            return invoke(dom, expression.get("pipeline"), depth + 1);
+        }
         if (expression.has("subject")) return extract(dom, expression.get("subject"));
         return dom;
+    }
+
+    /**
+     * Evaluates only the read-only operations needed for data extraction. Method calls are
+     * dispatched explicitly and never invoked reflectively from template data.
+     */
+    private Object evaluate(Object receiver, String name, List<Object> params) {
+        if (receiver instanceof Elements elements) {
+            return evaluateElements(elements, name, params);
+        }
+        if (receiver instanceof Element element) {
+            if (element instanceof Document document) {
+                Object result = evaluateDocument(document, name, params);
+                if (result != NOT_ALLOWED) return result;
+            }
+            return evaluateElement(element, name, params);
+        }
+        throw methodNotAllowed(name, receiver);
+    }
+
+    private static final Object NOT_ALLOWED = new Object();
+
+    private Object evaluateDocument(Document document, String name, List<Object> params) {
+        switch (name) {
+            case "title":
+                requireArguments(name, params, 0);
+                return document.title();
+            case "body":
+                requireArguments(name, params, 0);
+                return document.body();
+            case "head":
+                requireArguments(name, params, 0);
+                return document.head();
+            case "location":
+                requireArguments(name, params, 0);
+                return document.location();
+            default:
+                return NOT_ALLOWED;
+        }
+    }
+
+    private Object evaluateElement(Element element, String name, List<Object> params) {
+        switch (name) {
+            case "text":
+                requireArguments(name, params, 0);
+                return element.text();
+            case "ownText":
+                requireArguments(name, params, 0);
+                return element.ownText();
+            case "wholeText":
+                requireArguments(name, params, 0);
+                return element.wholeText();
+            case "html":
+                requireArguments(name, params, 0);
+                return element.html();
+            case "outerHtml":
+                requireArguments(name, params, 0);
+                return element.outerHtml();
+            case "data":
+                requireArguments(name, params, 0);
+                return element.data();
+            case "id":
+                requireArguments(name, params, 0);
+                return element.id();
+            case "className":
+                requireArguments(name, params, 0);
+                return element.className();
+            case "tagName":
+                requireArguments(name, params, 0);
+                return element.tagName();
+            case "nodeName":
+                requireArguments(name, params, 0);
+                return element.nodeName();
+            case "val":
+                requireArguments(name, params, 0);
+                return element.val();
+            case "attr":
+                return element.attr(stringArgument(name, params));
+            case "absUrl":
+                return element.absUrl(stringArgument(name, params));
+            case "hasAttr":
+                return element.hasAttr(stringArgument(name, params));
+            case "select":
+                return element.select(stringArgument(name, params));
+            case "is":
+                return element.is(stringArgument(name, params));
+            default:
+                throw methodNotAllowed(name, element);
+        }
+    }
+
+    private Object evaluateElements(Elements elements, String name, List<Object> params) {
+        switch (name) {
+            case "size":
+                requireArguments(name, params, 0);
+                return elements.size();
+            case "isEmpty":
+                requireArguments(name, params, 0);
+                return elements.isEmpty();
+            case "text":
+                requireArguments(name, params, 0);
+                return elements.text();
+            case "hasText":
+                requireArguments(name, params, 0);
+                return elements.hasText();
+            case "html":
+                requireArguments(name, params, 0);
+                return elements.html();
+            case "val":
+                requireArguments(name, params, 0);
+                return elements.val();
+            case "attr":
+                return elements.attr(stringArgument(name, params));
+            case "hasAttr":
+                return elements.hasAttr(stringArgument(name, params));
+            case "hasClass":
+                return elements.hasClass(stringArgument(name, params));
+            case "select":
+                return elements.select(stringArgument(name, params));
+            case "is":
+                return elements.is(stringArgument(name, params));
+            case "eq":
+                return elements.eq(intArgument(name, params));
+            default:
+                throw methodNotAllowed(name, elements);
+        }
+    }
+
+    private String stringArgument(String name, List<Object> params) {
+        if (params.size() != 1 || !(params.get(0) instanceof String value)) {
+            throw invalidArguments(name, "exactly one string");
+        }
+        return value;
+    }
+
+    private int intArgument(String name, List<Object> params) {
+        if (params.size() != 1 || !(params.get(0) instanceof Integer value)) {
+            throw invalidArguments(name, "exactly one number");
+        }
+        return value;
+    }
+
+    private void requireArguments(String name, List<Object> params, int count) {
+        if (params.size() != count) {
+            throw invalidArguments(name, count + " arguments");
+        }
+    }
+
+    private IllegalArgumentException invalidArguments(String name, String expected) {
+        return new IllegalArgumentException("method " + name + " requires " + expected);
+    }
+
+    private IllegalArgumentException methodNotAllowed(String name, Object receiver) {
+        return new IllegalArgumentException("method " + name + " is not allowed for receiver type "
+            + receiver.getClass().getSimpleName());
     }
 
     public JsonNode extractArray(Object dom, JsonNode expression) throws Exception {

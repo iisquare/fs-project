@@ -75,7 +75,7 @@ onUnmounted(() => {
 <template>
   <div class="container">
     <div class="header">
-      <img src="@/assets/logo.svg" class="logo" alt="logo">
+      <layout-icon name="layout.logo" class="logo" />
       <span class="title">FS Project</span>
     </div>
     <el-form ref="formRef" :model="form" :rules="rules" size="large" class="login-form">
@@ -117,10 +117,10 @@ onUnmounted(() => {
     line-height: 44px;
     margin-bottom: 40px;
     .logo {
-      height: 44px;
+      font-size: 44px;
       vertical-align: top;
       margin-right: 16px;
-      border-style: none;
+      color: var(--fs-brand-color);
     }
     .title {
       font-size: 33px;

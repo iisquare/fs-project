@@ -45,6 +45,11 @@ pnpm build
 - `components` 目录名保持小写；其下的子目录与 `.vue` 组件文件首字母大写（如 `KnowledgeImageEditor.vue`、`Chunk.vue`），非组件文件不受此限制（如 `config.ts`）。路由页面文件名保持小写，与路由中的引用一致（如 `list.vue`、`model.vue`）。
 - 组件被两个及以上模块共用时，应移动到 `src/components/`。
 
+## 图标与 favicon
+
+- 内联图标源：`src/assets/icons/layout/icon.svg`（方形标志，`currentColor`）与 `logo.svg`（横向标志）；通过 `<layout-icon name="layout.icon" />` / `layout.logo` 使用。
+- 静态 favicon：`public/icon.svg`（固定 `#1289B3`）由 `index.html` 的 `<link rel="icon" type="image/svg+xml">` 引用；兜底 `public/favicon.ico` 由脚本从 `src/assets/icons/layout/icon.svg` 生成：`python scripts/generate-favicon.py`（依赖 Pillow、numpy）。
+
 ## 参考文档
 
 - [Vue3](https://cn.vuejs.org/guide/introduction.html)

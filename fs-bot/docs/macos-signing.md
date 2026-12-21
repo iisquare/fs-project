@@ -123,7 +123,7 @@ sudo xattr -cr /Applications/你的App.app && sudo codesign --force --deep --sig
 | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 打包日志里 `skipped macOS application code signing` | 没找到签名证书：用 `security find-identity -v -p codesigning` 确认证书在钥匙串里，再确认 `CSC_LINK` / `CSC_NAME` 是在当前 shell 里导出的                                        |
 | `errSecInternalComponent`                           | 钥匙串锁定或证书不可访问；用 `CSC_LINK` 让 electron-builder 建临时钥匙串（它会自动完成导入与解锁）比手工往登录钥匙串里导更省事                                                  |
-| 用户报「已损坏，无法打开」                          | 签名被破坏或压根没签。**本项目特别容易踩**：运行目录绝不能落在 .app 内部（见 `../CLAUDE.md` 里「不往安装目录里写」那一段），往包里写配置 / 数据库会直接让签名失效，只能重新打包 |
+| 用户报「已损坏，无法打开」                          | 签名被破坏或压根没签。**本项目特别容易踩**：运行目录绝不能落在 .app 内部（见 [development-reference.md](./development-reference.md) 的数据层说明），往包里写配置 / 数据库会直接让签名失效，只能重新打包 |
 | 用户看到「Apple 无法检查其是否包含恶意软件」        | 没公证，或票据没装订（下载后被解压打散）。检查 `xcrun stapler validate`，不行就重新打包                                                                                         |
 | 公证报 401 / `authentication failed`                | 用了 Apple ID 登录密码而不是 App 专用密码；API Key 则核对 Key ID 与 Issuer ID；三组凭据混搭也会报错                                                                             |
 | 公证一直 `In Progress`                              | 首次公证可能要几分钟，构建机会一直等；网络被代理拦住会卡死，检查出网                                                                                                            |

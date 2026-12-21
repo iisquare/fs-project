@@ -16,8 +16,10 @@ OUTPUT_FILE="${OUTPUT_DIR}/fs_project_${DUMP_NAME}_dml.sql"
 
 # dump名称 -> 表名列表，"all"表示导出该模块前缀下的全部表
 declare -A DUMP_TABLES
+declare -A DUMP_EXCLUDES
 DUMP_TABLES["member"]="fs_member_application fs_member_menu fs_member_resource"
 DUMP_TABLES["spider"]="all"
+DUMP_EXCLUDES["spider"]="fs_spider_proxy_channel fs_spider_proxy_group"
 
 if [ -z "${DUMP_TABLES[$DUMP_NAME]}" ]; then
   echo "没有找到 ${DUMP_NAME} 对应的导出配置。"
@@ -27,6 +29,9 @@ fi
 if [ "${DUMP_TABLES[$DUMP_NAME]}" = "all" ]; then
   TABLE_PREFIX="fs_${DUMP_NAME}_"
   TABLES=$(mysql -h $DB_HOST -u $DB_USER -p$DB_PASS -D $DB_NAME -e "SHOW TABLES LIKE '${TABLE_PREFIX}%';" | awk '{print $1}' | grep -v '^Tables_in_')
+  for EXCLUDE in ${DUMP_EXCLUDES[$DUMP_NAME]}; do
+    TABLES=$(printf '%s\n' "$TABLES" | grep -v "^${EXCLUDE}$")
+  done
 else
   TABLES="${DUMP_TABLES[$DUMP_NAME]}"
 fi

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import * as ElementPlusIcons from '@element-plus/icons-vue';
-import logoSVG from '@/assets/logo.svg';
 import { useUserStore } from '@/stores/user';
 import icons from '@/assets/icons';
 import RbacApi from '@/api/admin/RbacApi';
@@ -70,7 +69,7 @@ const handleLogout = () => {
         <el-header class="logo flex-start">
           <router-link :to="{ path: '/' }" class="flex-start">
             <el-space>
-              <img :src="logoSVG" :class="[counter.routing && 'fs-spin']" />
+              <layout-icon name="layout.icon" :class="['logo-icon', counter.routing && 'fs-spin']" />
               <span>FS Project</span>
             </el-space>
           </router-link>
@@ -192,7 +191,24 @@ const handleLogout = () => {
 }
 .fs-aside-collapse {
   width: var(--fs-layout-header-height);
+  :deep(.el-menu--collapse) {
+    width: 100%;
+  }
+  :deep(.el-menu--collapse .el-menu-item),
+  :deep(.el-menu--collapse .el-sub-menu__title) {
+    justify-content: center;
+    padding: 0 !important;
+  }
   .logo {
+    justify-content: center;
+    padding-left: 0;
+    a {
+      justify-content: center;
+      width: 100%;
+    }
+    :deep(.el-space__item:last-child) {
+      display: none;
+    }
     span {
       display: none;
     }
@@ -210,8 +226,10 @@ const handleLogout = () => {
   a, a:hover {
     color: #fff;
   }
-  img {
-    width: 32px;
+  .logo-icon {
+    /* layout.icon 自带约 10% 安全边距（图形占 em 的 80%），用 40px 让图形仍是 32px */
+    font-size: 40px;
+    color: var(--fs-brand-color-light);
   }
   span {
     font-size: 20px;

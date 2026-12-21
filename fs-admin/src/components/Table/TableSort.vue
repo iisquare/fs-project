@@ -172,20 +172,28 @@ const activeCount = computed(() => parseSortEntries(model.value).length)
     trigger="click"
     popper-class="fs-table-dropdown">
     <el-button
+      v-if="!props.label"
       :icon="ElementPlusIcons.Sort"
-      :circle="!props.label"
+      circle
+      :type="isActive && !props.tool ? 'primary' : undefined"
+      :size="props.size || undefined"
+      :class="[{ 'is-active': isActive, 'table-sort-tool': props.tool }]"
+      title="排序"
+      :loading="loading"
+    />
+    <el-button
+      v-else
+      :icon="ElementPlusIcons.Sort"
       :type="isActive && !props.tool ? 'primary' : undefined"
       :size="props.size || undefined"
       :class="[{ 'is-active': isActive, 'table-sort-tool': props.tool }]"
       title="排序"
       :loading="loading"
     >
-      <template v-if="props.label">
-        <span class="table-sort-tool__content">
-          <span class="table-sort-tool__label">{{ props.label }}</span>
-          <span v-if="activeCount" class="table-sort-tool__count">{{ activeCount }}</span>
-        </span>
-      </template>
+      <span class="table-sort-tool__content">
+        <span class="table-sort-tool__label">{{ props.label }}</span>
+        <span v-if="activeCount" class="table-sort-tool__count">{{ activeCount }}</span>
+      </span>
     </el-button>
     <template #dropdown>
       <el-space class="header flex-end" spacer="/">

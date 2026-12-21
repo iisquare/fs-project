@@ -10,3 +10,4 @@ userdata/
 skills/
 /.env.production
 /.codex-ref
+/scripts/__pycache__

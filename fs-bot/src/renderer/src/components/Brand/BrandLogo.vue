@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import logo from '@renderer/assets/images/app-loading-static.png'
+import LayoutIcon from '@renderer/components/Layout/LayoutIcon.vue'
 
 withDefaults(
   defineProps<{
@@ -12,22 +12,16 @@ withDefaults(
 </script>
 
 <template>
-  <img
-    class="brand-logo"
-    :src="logo"
-    :width="size"
-    :height="size"
-    alt=""
-    aria-hidden="true"
-    draggable="false"
-  />
+  <LayoutIcon name="layout.icon" class="brand-logo" :style="{ fontSize: `${size}px` }" />
 </template>
 
 <style lang="scss" scoped>
+/* 与桌面图标同一枚标志（方形 icon 版，四周留白，放进方形图标位不贴边），去掉深色圆角底；
+   颜色随主题取 --brand-logo-color（见 _base.scss） */
 .brand-logo {
   display: block;
   flex-shrink: 0;
-  object-fit: contain;
+  color: var(--brand-logo-color);
   user-select: none;
   pointer-events: none;
 }

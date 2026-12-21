@@ -7,6 +7,10 @@
 | `postinstall.mjs` | 安装依赖后用 electron-builder 重编原生模块（better-sqlite3-multiple-ciphers） | `pnpm install` 自动触发                  |
 | `schema.mjs`      | 用户库 schema / 密钥工具：查看版本、导出 DDL、推导加密口令                    | `pnpm schema <command>`                  |
 | `macos11-env.mjs` | 隔离的 macOS 11 开发、运行和打包环境，不修改主线依赖与构建配置                | `node scripts/macos11-env.mjs <command>` |
+| `generate-icons.py` | 由 `icon.svg` 生成桌面 / 窗口图标（`build/icon.{png,ico,icns}`、`resources/icon.{png,ico}`） | `python scripts/generate-icons.py` |
+| `generate-loading-gif.py` | 由 `icon.svg` 生成启动动画（`app-loading.gif`、`app-loading-static.png`） | `python scripts/generate-loading-gif.py` |
+
+`generate-icons.py` 与 `generate-loading-gif.py` 都以 `src/renderer/src/assets/icons/layout/icon.svg`（方形标志，自带安全边距）为唯一来源，换标志后重跑这两个脚本即可同步桌面图标、页面标志（`BrandLogo.vue`）与启动动画；两者依赖 Pillow 与 numpy（Windows 下用 Anaconda 的 python 运行）。横向 `logo.svg` 只给文字并排处用（当前 fs-bot 无此位置），不参与图标生成。
 
 `schema.mjs` 通过 `electron` 运行（见 `package.json` 的 `schema` 脚本），因为原生 SQLite 模块是 Electron ABI 编译的，用普通 node 会报 `NODE_MODULE_VERSION` 不匹配。
 
@@ -85,4 +89,4 @@ pnpm schema export userdata/1/fs-bot.db --ident admin
 | 需要回滚某次升级                                   | 还原备份的 `*.db`（`-wal` / `-shm` 一起还原或一起删除），并回退到对应版本的应用        |
 | 想查看系统级配置                                   | 已从 `system.db` 迁到 `userdata/config.toml`（TOML，明文，本工具不处理）               |
 
-文件命名与完整 schema 的编写约定见 [`../src/main/database/sql/README.md`](../src/main/database/sql/README.md)，数据层整体说明见仓库根目录 `CLAUDE.md`。
+文件命名与完整 schema 的编写约定见 [`../src/main/database/sql/README.md`](../src/main/database/sql/README.md)，数据层整体说明见 [`../docs/development-reference.md`](../docs/development-reference.md)。

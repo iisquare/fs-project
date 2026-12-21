@@ -18,8 +18,9 @@ import { join } from 'path'
 import { mkdirSync, writeFileSync } from 'fs'
 import { randomUUID } from 'crypto'
 import { release as osRelease } from 'os'
-import { electronApp, optimizer, is } from '@electron-toolkit/utils'
+import { optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
+import windowIconIco from '../../resources/icon.ico?asset'
 import { DatabaseManager } from './database/manager'
 import { UserSchemaTooNewError } from './database/migrations'
 import { ConfigStore } from './config'
@@ -533,6 +534,18 @@ function requestApproval(request: WorkspaceApproval | DesktopApprovalRequest): P
 }
 
 /**
+ * 窗口图标（任务栏 / Alt+Tab / 窗口切换器）：
+ * - Windows 用多尺寸 ICO，系统按任务栏 DPI 取最清晰的一档；不传时开发模式（electron.exe）
+ *   会在任务栏显示 Electron 默认图标；
+ * - Linux 用 PNG；
+ * - macOS 的 Dock 图标由应用包决定，开发模式在 whenReady 里用 dock.setIcon 补上。
+ */
+function windowIconOption(): { icon?: string } {
+  if (process.platform === 'darwin') return {}
+  return { icon: process.platform === 'win32' ? windowIconIco : icon }
+}
+
+/**
  * 拖出窗口时跟着光标走的那张小图：应用图标缩到 32px。
  * 原图是几百像素的方图，按原样交给系统会大得压住指针；读不出来时退回原图路径，让 Electron 自己再试一次。
  */
@@ -588,7 +601,7 @@ function openMessageWindow(request: MessagePreviewRequest): MessagePreviewPayloa
     autoHideMenuBar: true,
     title,
     backgroundColor: windowBackgroundColor(),
-    ...(process.platform === 'linux' ? { icon } : {}),
+    ...windowIconOption(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -656,7 +669,7 @@ function openAgentWindow(sessionId: string): BrowserWindow {
     autoHideMenuBar: true,
     title: '子 Agent 执行详情',
     backgroundColor: windowBackgroundColor(),
-    ...(process.platform === 'linux' ? { icon } : {}),
+    ...windowIconOption(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -705,7 +718,7 @@ function createWindow(): void {
     resizable: false,
     frame: false,
     autoHideMenuBar: true,
-    ...(process.platform === 'linux' ? { icon } : {}),
+    ...windowIconOption(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -991,8 +1004,16 @@ app.whenReady().then(async () => {
     console.log(c(90, '-----------------------------------------------------------'))
   }
 
-  // Set app user model id for windows
-  electronApp.setAppUserModelId('com.iisquare.fs.bot')
+  // Set app user model id for windows：
+  // - 打包后与 electron-builder.yml 的 appId 一致，任务栏按钮沿用安装包快捷方式的图标；
+  // - 开发模式单独用 .dev 后缀：不用 electronApp.setAppUserModelId（它把 AppID 设成 electron.exe 路径，
+  //   任务栏便画 Electron 图标），也不与已安装版本的 AppID 撞车（否则会沿用旧安装的快捷方式图标）。
+  if ('win32' === process.platform) {
+    app.setAppUserModelId(is.dev ? 'com.iisquare.fs.bot.dev' : 'com.iisquare.fs.bot')
+  }
+
+  // macOS 开发模式的 Dock 图标默认是 Electron 的，这里换成客户端图标；打包后由 .app 的 icon.icns 决定
+  if (is.dev && 'darwin' === process.platform) app.dock?.setIcon(icon)
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.

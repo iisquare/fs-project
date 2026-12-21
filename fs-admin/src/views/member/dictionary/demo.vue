@@ -41,7 +41,15 @@ onMounted(() => {
         <el-input-number v-model="filters.level" :min="0" />
       </el-form-item>
       <el-form-item label="级联动态加载" prop="cascadeLazy">
-        <dictionary-cascader v-model="filters.cascadeLazy" dictionary="area" multiple lazy :level="filters.level" />
+        <dictionary-cascader
+          v-model="filters.cascadeLazy"
+          dictionary="area"
+          multiple
+          lazy
+          filterable
+          :level="filters.level"
+          placeholder="输入关键词搜索或逐级选择"
+        />
       </el-form-item>
       <el-form-item label="操作">
         <el-space>
