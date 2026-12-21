@@ -12,6 +12,7 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 @Getter
@@ -92,6 +93,16 @@ public class RedisTask {
             uri = URI.create(url);
         }
         return uri.getHost();
+    }
+
+    public static String domainOf(String url) {
+        if (DPUtil.empty(url)) return "";
+        try {
+            String host = URI.create(url.trim()).getHost();
+            return null == host ? "" : host.toLowerCase(Locale.ROOT);
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     /**

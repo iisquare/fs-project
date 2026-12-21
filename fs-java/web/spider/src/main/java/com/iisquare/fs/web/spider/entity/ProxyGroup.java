@@ -27,8 +27,8 @@ public class ProxyGroup implements Serializable {
     private String name;
     @Column
     private String code; // 对外接口分组标识
-    @Column
-    private Integer channelId;
+    @Column(length = 1024)
+    private String channelIds; // 逗号分隔的代理渠道标识
     @Column
     private String protocol; // 为空时使用渠道协议
     @Column

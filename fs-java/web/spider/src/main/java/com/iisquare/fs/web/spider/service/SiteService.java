@@ -23,9 +23,11 @@ import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 public class SiteService extends JPAServiceBase {
@@ -179,7 +181,7 @@ public class SiteService extends JPAServiceBase {
     }
 
     /**
-     * 接收 site.backend 的网站入口与访问规则，先同步到指定模板，再发布并启动采集作业。
+     * 接收网站入口地址与黑名单，发布指定模板后将地址作为运行时任务直接入队。
      */
     public Map<String, Object> sync(Map<?, ?> param, HttpServletRequest request) {
         int templateId = DPUtil.parseInt(param.get("templateId"));
@@ -187,33 +189,125 @@ public class SiteService extends JPAServiceBase {
         if (null == template || !Integer.valueOf(1).equals(template.getStatus())) {
             return ApiUtil.result(1401, "采集模板不存在或已禁用", templateId);
         }
-        List<?> sites = param.get("sites") instanceof List<?> list ? list : List.of();
-        List<?> whitelists = param.get("whitelists") instanceof List<?> list ? list : List.of();
-        List<?> blacklists = param.get("blacklists") instanceof List<?> list ? list : List.of();
-        if (sites.isEmpty() && whitelists.isEmpty()) {
-            return ApiUtil.result(1402, "网站入口与白名单不能同时为空", templateId);
+        if (!List.of("broad", "single", "smart").contains(template.getType())) {
+            return ApiUtil.result(1402, "该模板类型不支持按入口地址下发任务", template.getType());
         }
-        int siteCount = syncSites(templateId, sites);
-        int whitelistCount = syncWhitelists(templateId, whitelists);
-        int blacklistCount = syncBlacklists(templateId, blacklists);
+        boolean syncSites = DPUtil.parseBoolean(param.get("syncSites"));
+        boolean syncWhitelists = DPUtil.parseBoolean(param.get("syncWhitelists"));
+        boolean syncBlacklists = DPUtil.parseBoolean(param.get("syncBlacklists"));
+        List<?> sites = syncSites && param.get("sites") instanceof List<?> list ? list : List.of();
+        List<?> whitelists = syncWhitelists && param.get("whitelists") instanceof List<?> list ? list : List.of();
+        List<?> blacklists = param.get("blacklists") instanceof List<?> list ? list : List.of();
+        Set<String> urls = new LinkedHashSet<>();
+        if (param.get("urls") instanceof List<?> urlItems) {
+            for (Object raw : urlItems) {
+                String url = DPUtil.trim(DPUtil.parseString(raw));
+                if (!DPUtil.empty(url)) urls.add(url);
+            }
+        }
+        if (urls.isEmpty()) {
+            return ApiUtil.result(1403, "入口地址不能为空", templateId);
+        }
+        int siteCount = syncSites ? syncSites(templateId, sites) : 0;
+        int whitelistCount = syncWhitelists ? syncWhitelists(templateId, whitelists) : 0;
+        int blacklistCount = syncBlacklists ? syncBlacklists(templateId, blacklists) : 0;
         Map<String, Object> published = templateService.publish(DPUtil.buildMap("id", templateId), request);
         if (ApiUtil.failed(published)) return published;
         Map<String, Object> job = null;
+        ObjectNode tasks = null;
         if (!param.containsKey("start") || DPUtil.parseBoolean(param.get("start"))) {
             ObjectNode jobParam = DPUtil.objectNode();
             jobParam.put("id", templateId);
             job = nodeService.startJob(jobParam);
             if (ApiUtil.failed(job)) return job;
+            ObjectNode executeParam = DPUtil.objectNode();
+            executeParam.put("id", templateId);
+            ObjectNode executeParams = executeParam.putObject("params");
+            executeParams.put("urls", String.join("\n", urls));
+            executeParams.put("force", DPUtil.parseBoolean(param.get("force")));
+            Map<String, Object> executed = nodeService.execute(executeParam);
+            if (ApiUtil.failed(executed)) return executed;
+            tasks = DPUtil.objectNode();
+            tasks.set("items", DPUtil.toJSON(executed.get("data")));
         }
         ObjectNode data = DPUtil.objectNode();
         data.put("templateId", templateId)
                 .put("sites", siteCount)
+                .put("urls", urls.size())
                 .put("whitelists", whitelistCount)
                 .put("blacklists", blacklistCount);
         JsonNode publishedData = DPUtil.toJSON(published.get("data"));
         data.set("published", publishedData);
         data.set("job", null == job ? DPUtil.objectNode() : DPUtil.toJSON(job.get("data")));
+        data.set("tasks", null == tasks ? DPUtil.objectNode() : tasks);
         return ApiUtil.result(0, null, data);
+    }
+
+    /**
+     * 批量同步任务的配置准备阶段：只更新选中的站点、白名单和黑名单，不发布模板。
+     */
+    public Map<String, Object> prepare(Map<?, ?> param) {
+        int templateId = DPUtil.parseInt(param.get("templateId"));
+        Template template = templateService.info(templateId);
+        if (null == template || !Integer.valueOf(1).equals(template.getStatus())) {
+            return ApiUtil.result(1401, "采集模板不存在或已禁用", templateId);
+        }
+        if (!List.of("broad", "single", "smart").contains(template.getType())) {
+            return ApiUtil.result(1402, "该模板类型不支持按入口地址下发任务", template.getType());
+        }
+        boolean syncSites = DPUtil.parseBoolean(param.get("syncSites"));
+        boolean syncWhitelists = DPUtil.parseBoolean(param.get("syncWhitelists"));
+        boolean syncBlacklists = DPUtil.parseBoolean(param.get("syncBlacklists"));
+        int siteCount = syncSites && param.get("sites") instanceof List<?> sites ? syncSites(templateId, sites) : 0;
+        int whitelistCount = syncWhitelists && param.get("whitelists") instanceof List<?> whitelists
+                ? syncWhitelists(templateId, whitelists) : 0;
+        int blacklistCount = syncBlacklists && param.get("blacklists") instanceof List<?> blacklists
+                ? syncBlacklists(templateId, blacklists) : 0;
+        ObjectNode data = DPUtil.objectNode();
+        data.put("sites", siteCount)
+                .put("whitelists", whitelistCount)
+                .put("blacklists", blacklistCount);
+        return ApiUtil.result(0, null, data);
+    }
+
+    /**
+     * 批量同步任务的发布阶段：配置准备完成后只发布一次模板。
+     */
+    public Map<String, Object> publish(Map<?, ?> param, HttpServletRequest request) {
+        int templateId = DPUtil.parseInt(param.get("templateId"));
+        Template template = templateService.info(templateId);
+        if (null == template || !Integer.valueOf(1).equals(template.getStatus())) {
+            return ApiUtil.result(1401, "采集模板不存在或已禁用", templateId);
+        }
+        return templateService.publish(DPUtil.buildMap("id", templateId), request);
+    }
+
+    /**
+     * 批量同步任务的地址下发阶段：仅将本批入口地址提交到原有任务执行流程。
+     */
+    public Map<String, Object> tasks(Map<?, ?> param) {
+        int templateId = DPUtil.parseInt(param.get("templateId"));
+        Template template = templateService.info(templateId);
+        if (null == template || !Integer.valueOf(1).equals(template.getStatus())) {
+            return ApiUtil.result(1401, "采集模板不存在或已禁用", templateId);
+        }
+        if (!List.of("broad", "single", "smart").contains(template.getType())) {
+            return ApiUtil.result(1402, "该模板类型不支持按入口地址下发任务", template.getType());
+        }
+        Set<String> urls = new LinkedHashSet<>();
+        if (param.get("urls") instanceof List<?> items) {
+            for (Object raw : items) {
+                String url = DPUtil.trim(DPUtil.parseString(raw));
+                if (!DPUtil.empty(url)) urls.add(url);
+            }
+        }
+        if (urls.isEmpty()) return ApiUtil.result(1403, "入口地址不能为空", templateId);
+        ObjectNode executeParam = DPUtil.objectNode();
+        executeParam.put("id", templateId);
+        ObjectNode executeParams = executeParam.putObject("params");
+        executeParams.put("urls", String.join("\n", urls));
+        executeParams.put("force", DPUtil.parseBoolean(param.get("force")));
+        return nodeService.execute(executeParam);
     }
 
     private int syncSites(int templateId, List<?> sites) {
@@ -223,6 +317,9 @@ public class SiteService extends JPAServiceBase {
                 cb.equal(root.get("templateId"), templateId))) {
             existing.put(site.getDomain(), site);
         }
+        Site wildcard = existing.get("*");
+        String defaultCollection = null != wildcard && !DPUtil.empty(wildcard.getCollection())
+                ? wildcard.getCollection() : "fs_spider_index";
         for (Object raw : sites) {
             if (!(raw instanceof Map<?, ?> item)) continue;
             String domain = DPUtil.trim(DPUtil.parseString(item.get("domain")));
@@ -233,13 +330,18 @@ public class SiteService extends JPAServiceBase {
                 site.setTemplateId(templateId);
                 site.setDomain(domain);
                 site.setStatus(1);
+                site.setDescription("");
                 existing.put(domain, site);
             }
             site.setName(DPUtil.parseString(item.get("name")));
             site.setDomain(domain);
             String charset = DPUtil.parseString(item.get("charset"));
             site.setCharset(DPUtil.empty(charset) ? "utf-8" : charset);
-            site.setCollection(DPUtil.parseString(item.get("collection")));
+            if (item.containsKey("collection")) {
+                site.setCollection(DPUtil.parseString(item.get("collection")));
+            } else if (null == site.getId()) {
+                site.setCollection(defaultCollection);
+            }
             site.setRetryCount(DPUtil.parseInt(item.get("retryCount")));
             site.setRetainQuery(0);
             site.setRetainAnchor(0);
@@ -276,6 +378,7 @@ public class SiteService extends JPAServiceBase {
                 rule.setDomain(domain);
                 rule.setPath(path);
                 rule.setStatus(1);
+                rule.setDescription("");
                 existing.put(key, rule);
             }
             rule.setName(DPUtil.parseString(item.get("name")));
@@ -306,6 +409,7 @@ public class SiteService extends JPAServiceBase {
                 rule.setDomain(domain);
                 rule.setPath(path);
                 rule.setStatus(1);
+                rule.setDescription("");
                 existing.put(key, rule);
             }
             rule.setName(DPUtil.parseString(item.get("name")));

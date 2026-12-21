@@ -42,8 +42,6 @@ public class Template implements Serializable {
     @Column
     private String stateMode; // none、template、task
     @Column
-    private String stateKey; // 状态作用域标识
-    @Column
     private Integer stateTtl; // 状态有效期，秒
     @Column
     private String content; // 发布的配置快照内容，用于任务的JSON序列化缓存

@@ -5,7 +5,6 @@ import com.iisquare.fs.base.core.util.ApiUtil;
 import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.web.core.rbac.Permission;
 import com.iisquare.fs.web.core.rbac.PermitControllerBase;
-import com.iisquare.fs.web.spider.entity.ProxyGroup;
 import com.iisquare.fs.web.spider.service.ProxyGroupService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,7 +24,7 @@ public class ProxyGroupController extends PermitControllerBase {
     @RequestMapping("/info")
     @Permission("spider:proxyGroup:")
     public String infoAction(@RequestBody Map<?, ?> param) {
-        ProxyGroup info = groupService.info(DPUtil.parseInt(param.get("id")));
+        ObjectNode info = groupService.detail(DPUtil.parseInt(param.get("id")));
         return ApiUtil.echoResult(null == info ? 404 : 0, null, info);
     }
 
@@ -33,7 +32,7 @@ public class ProxyGroupController extends PermitControllerBase {
     @Permission("spider:proxyGroup:")
     public String listAction(@RequestBody Map<String, Object> param) {
         ObjectNode result = groupService.search(param, DPUtil.buildMap(
-                "withUserInfo", true, "withStatusText", true, "withChannelInfo", true));
+                "withUserInfo", true, "withStatusText", true));
         return ApiUtil.echoResult(0, null, result);
     }
 

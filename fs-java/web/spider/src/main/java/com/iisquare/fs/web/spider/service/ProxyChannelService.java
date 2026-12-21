@@ -8,7 +8,6 @@ import com.iisquare.fs.base.core.util.ValidateUtil;
 import com.iisquare.fs.base.jpa.mvc.JPAServiceBase;
 import com.iisquare.fs.web.core.rbac.DefaultRbacService;
 import com.iisquare.fs.web.spider.dao.ProxyChannelDao;
-import com.iisquare.fs.web.spider.dao.ProxyGroupDao;
 import com.iisquare.fs.web.spider.entity.ProxyChannel;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.servlet.http.HttpServletRequest;
@@ -16,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.*;
 
@@ -24,8 +24,6 @@ public class ProxyChannelService extends JPAServiceBase {
 
     @Autowired
     ProxyChannelDao channelDao;
-    @Autowired
-    ProxyGroupDao groupDao;
     @Autowired
     DefaultRbacService rbacService;
 
@@ -171,13 +169,9 @@ public class ProxyChannelService extends JPAServiceBase {
         return rows;
     }
 
+    @Transactional
     public Map<String, Object> remove(List<Integer> ids) {
         if (null == ids || ids.isEmpty()) return ApiUtil.result(0, null, 0);
-        long references = groupDao.count((Specification<com.iisquare.fs.web.spider.entity.ProxyGroup>)
-                (root, query, cb) -> root.get("channelId").in(ids));
-        if (references > 0) {
-            return ApiUtil.result(1403, "代理渠道已被分组引用，请先调整分组配置", references);
-        }
         return remove(channelDao, ids);
     }
 

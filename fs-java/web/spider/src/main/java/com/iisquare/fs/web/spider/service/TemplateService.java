@@ -123,7 +123,6 @@ public class TemplateService extends JPAServiceBase {
         info.setProxyGroupId(proxyGroupId);
         info.setProxyMode(proxyMode);
         info.setStateMode(stateMode);
-        info.setStateKey(DPUtil.parseString(param.get("stateKey")));
         info.setStateTtl(DPUtil.parseInt(param.get("stateTtl")));
         info.setSort(DPUtil.parseInt(param.get("sort")));
         info.setStatus(status);
@@ -204,6 +203,9 @@ public class TemplateService extends JPAServiceBase {
             if (null == group || !Integer.valueOf(1).equals(group.getStatus())) {
                 return ApiUtil.result(1402, "模板引用的代理分组不存在或已禁用", group);
             }
+            if (proxyGroupService.enabledChannels(group).isEmpty()) {
+                return ApiUtil.result(1402, "代理分组未配置可用渠道", group);
+            }
         }
         ObjectNode node = DPUtil.objectNode();
         node.put("id", template.getId());
@@ -217,7 +219,6 @@ public class TemplateService extends JPAServiceBase {
         node.put("proxyGroupId", template.getProxyGroupId());
         node.put("proxyMode", DPUtil.empty(template.getProxyMode()) ? "none" : template.getProxyMode());
         node.put("stateMode", DPUtil.empty(template.getStateMode()) ? "none" : template.getStateMode());
-        node.put("stateKey", template.getStateKey());
         node.put("stateTtl", template.getStateTtl());
         node.replace("params", DPUtil.parseJSON(template.getParams(), j -> DPUtil.objectNode()));
         int templateId = template.getId();

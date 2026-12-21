@@ -77,4 +77,22 @@ public class SiteController extends PermitControllerBase {
         return ApiUtil.echoResult(siteService.sync(param, request));
     }
 
+    @RequestMapping("/sync/prepare")
+    @PermitRpc
+    public String prepareSyncAction(@RequestBody Map<?, ?> param) {
+        return ApiUtil.echoResult(siteService.prepare(param));
+    }
+
+    @RequestMapping("/sync/publish")
+    @PermitRpc
+    public String publishSyncAction(@RequestBody Map<?, ?> param, HttpServletRequest request) {
+        return ApiUtil.echoResult(siteService.publish(param, request));
+    }
+
+    @RequestMapping("/sync/tasks")
+    @PermitRpc
+    public String tasksSyncAction(@RequestBody Map<?, ?> param) {
+        return ApiUtil.echoResult(siteService.tasks(param));
+    }
+
 }

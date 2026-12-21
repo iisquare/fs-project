@@ -274,7 +274,7 @@ public class Worker implements Runnable {
         if (!successful(storage.at("/status").asInt())) return true;
         if (null == job) return true;
         if (!"broad".equals(job.getTemplate().at("/type").asText())) return true;
-        Set<String> links = pageLinks(document);
+        Set<String> links = scopeLinks(pageLinks(document), collectExternalLinks(job), taskDomain(task));
         if (!links.isEmpty()) {
             ObjectNode json = DPUtil.objectNode();
             json.put("id", task.at("/jobId").asText());
@@ -290,6 +290,8 @@ public class Worker implements Runnable {
      * 比对当前页面链接与各目标集合中的已采集链接。
      */
     public SmartLinkPlan smartLinkPlan(ZooJob job, JsonNode task, Document info, org.jsoup.nodes.Document document) {
+        boolean collectExternalLinks = collectExternalLinks(job);
+        String taskDomain = taskDomain(task);
         Map<String, Set<String>> candidates = new LinkedHashMap<>();
         Set<String> currentUrls = new HashSet<>();
         currentUrls.add(info.getString(MongoCore.FIELD_ID));
@@ -306,6 +308,7 @@ public class Worker implements Runnable {
                 continue;
             }
             if (!nodeService.checkUrl(job, uri)) continue;
+            if (!collectExternalLinks && !isSameDomain(taskDomain, url)) continue;
             String collection = collection(job, null, uri.getHost());
             candidates.computeIfAbsent(collection, key -> new LinkedHashSet<>()).add(url);
         }
@@ -338,6 +341,31 @@ public class Worker implements Runnable {
             }
         }
         return new SmartLinkPlan(newLinks, oldListLinks);
+    }
+
+    public static boolean collectExternalLinks(ZooJob job) {
+        if (null == job) return true;
+        JsonNode configured = job.template.at("/params/collectExternalLinks");
+        if (configured.isMissingNode() || configured.isNull()) return true;
+        return DPUtil.parseBoolean(configured.asText());
+    }
+
+    public static String taskDomain(JsonNode task) {
+        return null == task ? "" : RedisTask.domainOf(task.at("/url").asText(""));
+    }
+
+    public static boolean isSameDomain(String domain, String url) {
+        String targetDomain = RedisTask.domainOf(url);
+        return !DPUtil.empty(domain) && domain.equals(targetDomain);
+    }
+
+    public static Set<String> scopeLinks(Set<String> links, boolean collectExternalLinks, String domain) {
+        if (collectExternalLinks) return links;
+        Set<String> scoped = new LinkedHashSet<>();
+        for (String url : links) {
+            if (isSameDomain(domain, url)) scoped.add(url);
+        }
+        return scoped;
     }
 
     private void enqueueSmartLinks(JsonNode task, Document info, SmartLinkPlan plan) {

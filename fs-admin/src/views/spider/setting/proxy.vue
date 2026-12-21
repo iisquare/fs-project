@@ -47,10 +47,12 @@ const channelRules = {
 const groupRules = {
   name: [{ required: true, message: '请输入分组名称', trigger: 'blur' }],
   code: [{ required: true, message: '请输入分组标识', trigger: 'blur' }],
-  channelId: [{ required: true, message: '请选择代理渠道', trigger: 'change' }],
+  channelIds: [{ type: 'array', required: true, min: 1, message: '请至少选择一个代理渠道', trigger: 'change' }],
 }
 const staticChannel = computed(() => channelForm.value.adapter === 'static')
-const selectedChannel = computed(() => channels.value.find((item) => item.id === groupForm.value.channelId))
+const selectedChannels = computed(() => (groupForm.value.channelIds || [])
+  .map((id: number) => channels.value.find((item) => item.id === id))
+  .filter(Boolean))
 const channelSummary = computed(() => {
   const protocol = (channelForm.value.protocol || 'http').toUpperCase()
   if (staticChannel.value) return `静态资源池 · ${protocol}`
@@ -62,8 +64,8 @@ const groupColumns = [
   { prop: 'id', label: 'ID' },
   { prop: 'name', label: '分组名称' },
   { prop: 'code', label: '分组标识' },
-  { prop: 'channelInfo.name', label: '代理渠道' },
-  { prop: 'protocol', label: '协议' },
+  { prop: 'channelNames', label: '代理渠道' },
+  { prop: 'protocolText', label: '协议' },
   { prop: 'strategyText', label: '调度策略' },
   { prop: 'region', label: '区域参数' },
   { prop: 'leaseSeconds', label: '租约(秒)' },
@@ -83,6 +85,7 @@ const loadChannels = () => {
 
 const decorateGroups = (rows: any[]) => rows.map((row) => ({
   ...row,
+  protocolText: row.protocol || '跟随渠道',
   strategyText: groupConfig.value.strategies[row.strategy] || row.strategy,
 }))
 
@@ -226,11 +229,6 @@ const generateAccessKey = () => {
   groupForm.value.accessKey = value
 }
 
-const handleChannelChange = (channelId: number) => {
-  const channel = channels.value.find((item) => item.id === channelId)
-  if (channel?.protocol) groupForm.value.protocol = channel.protocol
-}
-
 const generateGroupCode = () => {
   groupForm.value.code = `proxy-${Date.now().toString(36)}`
 }
@@ -293,14 +291,15 @@ const handleDeleteChannel = async (row: any) => {
     await ElementUtil.confirm(`确定删除代理渠道“${row.name}”？`)
     await ProxyApi.channelDelete([row.id], { success: true })
     loadChannels()
+    loadGroups()
   } catch {}
 }
 
 const handleAddGroup = () => {
   const channel = channels.value.find((item) => item.status === 1)
   groupForm.value = {
-    channelId: channel?.id,
-    protocol: channel?.protocol || 'http',
+    channelIds: channel ? [channel.id] : [],
+    protocol: '',
     strategy: 'round_robin',
     batchSize: 1,
     leaseSeconds: 300,
@@ -317,7 +316,11 @@ const handleAddGroup = () => {
 }
 
 const handleEditGroup = (row: any) => {
-  groupForm.value = { ...row }
+  groupForm.value = {
+    ...row,
+    channelIds: Array.isArray(row.channelIds) ? [...row.channelIds] : [],
+    protocol: row.protocol || '',
+  }
   groupVisible.value = true
 }
 
@@ -397,7 +400,7 @@ onMounted(async () => {
         <div class="tab-toolbar">
           <div class="tab-intro">
             <h3>代理分组</h3>
-            <p>按业务场景配置资源调度、租约和状态保持策略，模板直接引用分组。</p>
+            <p>将多个代理渠道融合成一个资源池，统一配置调度、租约和状态保持策略，供模板直接引用。</p>
           </div>
           <el-space>
             <button-add v-permit="'spider:proxyGroup:add'" @click="handleAddGroup" />
@@ -730,9 +733,9 @@ onMounted(async () => {
         <div class="editor-heading">
           <div class="editor-title-line">
             <h4 :id="titleId" :class="titleClass">{{ groupForm.id ? '编辑代理分组' : '新增代理分组' }}</h4>
-            <el-tag v-if="selectedChannel" type="success" effect="plain">{{ selectedChannel.name }}</el-tag>
+            <el-tag v-if="selectedChannels.length" type="success" effect="plain">已选 {{ selectedChannels.length }} 个渠道</el-tag>
           </div>
-          <p>统一管理该渠道下的资源选择、租约和状态保持策略。</p>
+          <p>{{ selectedChannels.length ? '分组会合并已选渠道的资源，并按下方策略统一对外提供代理服务。' : '选择多个代理渠道，将它们融合成一个分组资源池。' }}</p>
         </div>
         <el-space :size="8">
           <el-button type="primary" :loading="groupSaving" @click="handleSaveGroup">保存</el-button>
@@ -746,7 +749,7 @@ onMounted(async () => {
         <header class="section-heading">
           <div>
             <h5>基础信息</h5>
-            <p>分组是模板和代理渠道之间的资源边界，同一分组共享调度策略。</p>
+            <p>分组是模板和代理渠道之间的资源边界，一个分组可以聚合多个渠道。</p>
           </div>
         </header>
         <div class="section-content">
@@ -773,23 +776,27 @@ onMounted(async () => {
             <el-col :xs="24" :sm="12" :lg="4">
               <el-form-item label="排序"><el-input-number v-model="groupForm.sort" :min="0" class="full-width" /></el-form-item>
             </el-col>
-            <el-col :xs="24" :sm="12">
-              <el-form-item label="所属渠道" prop="channelId">
-                <el-select v-model="groupForm.channelId" class="full-width" @change="handleChannelChange">
+            <el-col :xs="24" :lg="12">
+              <el-form-item label="代理渠道" prop="channelIds">
+                <el-select v-model="groupForm.channelIds" multiple filterable collapse-tags collapse-tags-tooltip class="full-width" placeholder="请选择一个或多个代理渠道">
                   <el-option v-for="item in channels" :key="item.id" :value="item.id" :label="item.name" :disabled="item.status !== 1" />
                 </el-select>
+                <div class="field-help">可添加多个渠道；运行时会合并所有启用渠道的资源，单个渠道提取失败不影响其他渠道提供服务。</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :lg="6">
               <el-form-item label="代理协议">
-                <el-select v-model="groupForm.protocol" class="full-width">
+                <el-select v-model="groupForm.protocol" clearable placeholder="跟随渠道默认协议" class="full-width">
+                  <el-option label="跟随渠道默认协议" value="" />
                   <el-option v-for="(label, key) in channelConfig.protocols" :key="key" :value="key" :label="label" />
                 </el-select>
+                <div class="field-help">所有渠道统一使用的协议；留空时各渠道使用自身默认协议。</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :lg="6">
               <el-form-item label="区域参数">
-                <el-input v-model="groupForm.region" placeholder="地区、运营商等渠道参数" />
+                <el-input v-model="groupForm.region" placeholder="用于替换渠道配置中的 ${region}" />
+                <div class="field-help">仅当渠道提取配置引用了 ${region} 时生效；未使用时留空。</div>
               </el-form-item>
             </el-col>
           </el-row>
@@ -814,8 +821,9 @@ onMounted(async () => {
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :lg="6">
-              <el-form-item label="单次提取数量">
+              <el-form-item label="每渠道提取数量">
                 <el-input-number v-model="groupForm.batchSize" :min="1" class="full-width" />
+                <div class="field-help">每个渠道单次提取的资源数量，合并后进入分组资源池。</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :sm="12" :lg="6">

@@ -36,7 +36,7 @@ public class ProxyLeaseService {
     private static final Pattern IP_PORT = Pattern.compile(
             "^\\s*(?:(http|https|socks5)://)?(?:([^:@\\s]+):([^@\\s]*)@)?(\\[[^\\]]+\\]|[^:\\s]+):(\\d+)(?::([^:\\s]+):([^\\s]+))?\\s*$",
             Pattern.CASE_INSENSITIVE);
-    private final Map<Integer, CachedResources> resourceCache = new ConcurrentHashMap<>();
+    private final Map<String, CachedResources> resourceCache = new ConcurrentHashMap<>();
 
     @Autowired
     ProxyGroupService groupService;
@@ -70,10 +70,9 @@ public class ProxyLeaseService {
         String stateMode = normalizeStateMode(template.at("/stateMode").asText("none"));
         String stateKey = "";
         if (!"none".equals(stateMode)) {
-            String scope = DPUtil.trim(template.at("/stateKey").asText("default"));
             Object keySource = switch (stateMode) {
-                case "task" -> job.getId() + ":" + task.taskId(job);
-                default -> job.getId() + ":" + scope;
+                case "task" -> "task:" + job.getId() + ":" + task.taskId(job);
+                default -> "template:" + job.getId();
             };
             stateKey = CodeUtil.md5(DPUtil.parseString(keySource));
         } else if ("sticky".equals(proxyMode)) {
@@ -94,9 +93,13 @@ public class ProxyLeaseService {
         if (null == group || !Objects.equals(1, group.getStatus())) {
             return ApiUtil.result(1013, "代理分组不存在或已禁用", group);
         }
-        ProxyChannel channel = groupService.channel(group);
-        if (null == channel || !Objects.equals(1, channel.getStatus())) {
-            return ApiUtil.result(1014, "代理渠道不存在或已禁用", null);
+        List<ProxyChannel> channels = groupService.enabledChannels(group);
+        if (channels.isEmpty()) {
+            return ApiUtil.result(1014, "代理分组未配置可用渠道", null);
+        }
+        Map<Integer, ProxyChannel> channelMap = new LinkedHashMap<>();
+        for (ProxyChannel channel : channels) {
+            channelMap.put(channel.getId(), channel);
         }
         String normalizedStateKey = DPUtil.trim(stateKey);
         if (sticky && DPUtil.empty(normalizedStateKey)) {
@@ -108,7 +111,7 @@ public class ProxyLeaseService {
         if (null != group.getConcurrency() && group.getConcurrency() > 0) {
             Long active = redis().opsForZSet().zCard(activeKey);
             if (null != active && active >= group.getConcurrency()) {
-                metricFailure(group, channel, "concurrency");
+                metricFailure(group, null, "concurrency");
                 return ApiUtil.result(1015, "代理分组活动租约已达上限", group);
             }
         }
@@ -122,8 +125,8 @@ public class ProxyLeaseService {
             Boolean locked = redis().opsForValue().setIfAbsent(
                     stateLockKey, stateLockValue, leaseSeconds, TimeUnit.SECONDS);
             if (!Boolean.TRUE.equals(locked)) {
-                metricFailure(group, channel, "state_busy");
-                return ApiUtil.result(1018, "状态作用域正在被其他采集任务使用", group);
+                metricFailure(group, null, "state_busy");
+                return ApiUtil.result(1018, "代理会话正在被其他采集任务使用", group);
             }
         }
 
@@ -136,21 +139,30 @@ public class ProxyLeaseService {
                 && binding.getUses() >= group.getMaxUses()) {
             resource = null;
         }
+        if (null != resource && !channelMap.containsKey(resource.getChannelId())) {
+            resource = null;
+        }
         boolean reuse = null != resource && resource.getExpireAt() > now;
         if (null == resource || resource.getExpireAt() <= now) {
             try {
-                List<Resource> resources = resources(group, channel);
-                resource = select(group, channel, resources);
+                List<Resource> resources = resources(group, channels);
+                resource = select(group, resources);
             } catch (Exception e) {
                 releaseStateLock(stateLockKey, stateLockValue);
                 log.warn("extract proxy resource failed, group={}", group.getCode(), e);
-                metricFailure(group, channel, "extract");
+                metricFailure(group, null, "extract");
                 return ApiUtil.result(1016, "申请代理资源失败：" + e.getMessage(), group);
             }
         }
         if (null == resource) {
             releaseStateLock(stateLockKey, stateLockValue);
-            metricFailure(group, channel, "empty");
+            metricFailure(group, null, "empty");
+            return ApiUtil.result(1017, "代理分组暂无可分配资源", group);
+        }
+        ProxyChannel channel = channelMap.get(resource.getChannelId());
+        if (null == channel) {
+            releaseStateLock(stateLockKey, stateLockValue);
+            metricFailure(group, null, "empty");
             return ApiUtil.result(1017, "代理分组暂无可分配资源", group);
         }
 
@@ -284,9 +296,10 @@ public class ProxyLeaseService {
                         seconds, TimeUnit.SECONDS);
             }
         }
-        ProxyChannel channel = null == group ? null : groupService.channel(group);
-        Resource resource = resource(lease.at("/resource"));
-        if (null != group && null != channel && null != resource) {
+        Resource resource = leaseResource(lease);
+        ProxyChannel channel = null == resource || resource.getChannelId() < 1
+                ? null : channelService.info(resource.getChannelId());
+        if (null != group && null != resource) {
             metricComplete(group, channel, resource, success, 0);
         }
         finishLease(lease, keepState);
@@ -322,14 +335,16 @@ public class ProxyLeaseService {
                         ? 3 : group.getFailureThreshold();
                 if (failureThreshold > 0 && failureCount >= failureThreshold) {
                     object.putObject("resource"); // 保留状态，下次申请时重新绑定资源
+                    object.put("channelId", 0);
                 }
                 redis().opsForValue().set(sessionKey, DPUtil.stringify(object), seconds, TimeUnit.SECONDS);
                 keepState = true;
             }
         }
-        ProxyChannel channel = null == group ? null : groupService.channel(group);
-        Resource resource = resource(lease.at("/resource"));
-        if (null != group && null != channel && null != resource) {
+        Resource resource = leaseResource(lease);
+        ProxyChannel channel = null == resource || resource.getChannelId() < 1
+                ? null : channelService.info(resource.getChannelId());
+        if (null != group && null != resource) {
             metricComplete(group, channel, resource, success, coast);
         }
         finishLease(lease, keepState);
@@ -368,7 +383,6 @@ public class ProxyLeaseService {
         if (null == channel) return ApiUtil.result(1404, "代理渠道不存在", null);
         ProxyGroup group = new ProxyGroup();
         group.setId(0);
-        group.setChannelId(channel.getId());
         group.setCode("probe");
         group.setBatchSize(Math.max(1, batchSize));
         group.setProtocol(DPUtil.empty(protocol) ? channel.getProtocol() : protocol);
@@ -393,7 +407,7 @@ public class ProxyLeaseService {
         } catch (Exception e) {
             return ApiUtil.result(1016, "测试代理提取失败：" + e.getMessage(), null);
         } finally {
-            resourceCache.remove(0);
+            resourceCache.remove(resourceCacheKey(0, channel.getId()));
         }
     }
 
@@ -484,7 +498,6 @@ public class ProxyLeaseService {
             node.put("code", null == group ? "" : group.getCode());
             node.put("name", null == group ? id : group.getName());
             node.put("status", null == group ? 2 : group.getStatus());
-            node.put("channelId", null == group ? 0 : group.getChannelId());
         } else if ("channel".equals(dimension)) {
             ProxyChannel channel = channelService.info(DPUtil.parseInt(id));
             node.put("id", DPUtil.parseInt(id));
@@ -536,10 +549,11 @@ public class ProxyLeaseService {
         String day = LocalDate.now().format(DAY_FORMAT);
         ObjectNode dimensions = DPUtil.objectNode();
         dimensions.put("group", String.valueOf(group.getId()));
-        dimensions.put("channel", String.valueOf(channel.getId()));
+        int channelId = null == channel ? resource.getChannelId() : channel.getId();
+        if (channelId > 0) dimensions.put("channel", String.valueOf(channelId));
         dimensions.put("protocol", resource.getProtocol());
         dimensions.put("resource", resource.getHost() + "|" + resource.getProtocol() + "|"
-                + group.getId() + "|" + channel.getId());
+                + group.getId() + "|" + channelId);
         for (Map.Entry<String, JsonNode> entry : dimensions.properties()) {
             String key = metricKey(day, entry.getKey(), entry.getValue().asText());
             for (Map.Entry<String, JsonNode> change : changes.properties()) {
@@ -567,23 +581,50 @@ public class ProxyLeaseService {
 
     private void metricFailure(ProxyGroup group, ProxyChannel channel, String reason) {
         String day = LocalDate.now().format(DAY_FORMAT);
-        for (Map.Entry<String, String> dimension : Map.of(
-                "group", String.valueOf(group.getId()),
-                "channel", String.valueOf(channel.getId())).entrySet()) {
-            String key = metricKey(day, dimension.getKey(), dimension.getValue());
-            redis().opsForHash().increment(key, "total", 1);
-            redis().opsForHash().increment(key, "failure", 1);
-            redis().opsForHash().put(key, "lastTime", String.valueOf(System.currentTimeMillis()));
-            redis().opsForHash().put(key, "lastError", reason);
-            redis().expire(key, 7, TimeUnit.DAYS);
-            redis().opsForZSet().add(indexKey(day, dimension.getKey()), dimension.getValue(),
-                    System.currentTimeMillis());
-            redis().expire(indexKey(day, dimension.getKey()), 8, TimeUnit.DAYS);
+        Map<String, String> dimensions = new LinkedHashMap<>();
+        dimensions.put("group", String.valueOf(group.getId()));
+        if (null != channel) dimensions.put("channel", String.valueOf(channel.getId()));
+        for (Map.Entry<String, String> dimension : dimensions.entrySet()) {
+            recordFailure(day, dimension.getKey(), dimension.getValue(), reason);
         }
     }
 
+    private void metricChannelFailure(ProxyChannel channel, String reason) {
+        recordFailure(LocalDate.now().format(DAY_FORMAT), "channel", String.valueOf(channel.getId()), reason);
+    }
+
+    private void recordFailure(String day, String dimension, String id, String reason) {
+        String key = metricKey(day, dimension, id);
+        redis().opsForHash().increment(key, "total", 1);
+        redis().opsForHash().increment(key, "failure", 1);
+        redis().opsForHash().put(key, "lastTime", String.valueOf(System.currentTimeMillis()));
+        redis().opsForHash().put(key, "lastError", reason);
+        redis().expire(key, 7, TimeUnit.DAYS);
+        redis().opsForZSet().add(indexKey(day, dimension), id, System.currentTimeMillis());
+        redis().expire(indexKey(day, dimension), 8, TimeUnit.DAYS);
+    }
+
+    private List<Resource> resources(ProxyGroup group, List<ProxyChannel> channels) throws Exception {
+        List<Resource> merged = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+        for (ProxyChannel channel : channels) {
+            try {
+                merged.addAll(resources(group, channel));
+            } catch (Exception e) {
+                errors.add(channel.getName() + "：" + e.getMessage());
+                metricChannelFailure(channel, "extract");
+                log.warn("extract proxy resource failed, group={}, channel={}", group.getCode(), channel.getId(), e);
+            }
+        }
+        if (merged.isEmpty() && !errors.isEmpty()) {
+            throw new IllegalStateException(String.join("；", errors));
+        }
+        return merged;
+    }
+
     private List<Resource> resources(ProxyGroup group, ProxyChannel channel) throws Exception {
-        CachedResources cached = resourceCache.get(group.getId());
+        String cacheKey = resourceCacheKey(group.getId(), channel.getId());
+        CachedResources cached = resourceCache.get(cacheKey);
         long now = System.currentTimeMillis();
         int cacheSeconds = "static".equals(channel.getAdapter()) ? 60 : 10;
         if (null != cached && now - cached.getTime() < cacheSeconds * 1000L) {
@@ -595,7 +636,11 @@ public class ProxyLeaseService {
                 ? staticResources(config, channel)
                 : remoteResources(group, channel, config, credentials);
         if (resources.isEmpty()) throw new IllegalStateException("渠道未返回代理资源");
-        resourceCache.put(group.getId(), new CachedResources(resources, now));
+        String protocol = DPUtil.trim(group.getProtocol()).toLowerCase(Locale.ROOT);
+        if (!DPUtil.empty(protocol)) {
+            for (Resource resource : resources) resource.setProtocol(protocol);
+        }
+        resourceCache.put(cacheKey, new CachedResources(resources, now));
         return resources;
     }
 
@@ -692,6 +737,7 @@ public class ProxyLeaseService {
         java.util.regex.Matcher matcher = IP_PORT.matcher(text);
         if (!matcher.matches()) return;
         Resource resource = new Resource();
+        resource.setChannelId(channel.getId());
         resource.setProtocol(DPUtil.empty(matcher.group(1))
                 ? channel.getProtocol() : matcher.group(1).toLowerCase(Locale.ROOT));
         String username = DPUtil.empty(matcher.group(2)) ? matcher.group(6) : matcher.group(2);
@@ -714,7 +760,7 @@ public class ProxyLeaseService {
         result.add(resource);
     }
 
-    private Resource select(ProxyGroup group, ProxyChannel channel, List<Resource> resources) {
+    private Resource select(ProxyGroup group, List<Resource> resources) {
         if (resources.isEmpty()) return null;
         int index;
         if ("random".equals(group.getStrategy())) {
@@ -724,7 +770,7 @@ public class ProxyLeaseService {
             long minimum = Long.MAX_VALUE;
             for (int i = 0; i < resources.size(); i++) {
                 String resourceId = resources.get(i).getHost() + "|" + resources.get(i).getProtocol()
-                        + "|" + group.getId() + "|" + channel.getId();
+                        + "|" + group.getId() + "|" + resources.get(i).getChannelId();
                 Object active = redis().opsForHash().get(metricKey(LocalDate.now().format(DAY_FORMAT),
                         "resource", resourceId), "active");
                 long count = parseLong(active);
@@ -758,6 +804,7 @@ public class ProxyLeaseService {
     private Resource resource(JsonNode node) {
         if (null == node || !node.isObject()) return null;
         Resource resource = new Resource();
+        resource.setChannelId(node.at("/channelId").asInt(0));
         resource.setHost(node.at("/host").asText(""));
         resource.setPort(node.at("/port").asInt());
         resource.setProtocol(node.at("/protocol").asText("http"));
@@ -765,6 +812,14 @@ public class ProxyLeaseService {
         resource.setPassword(node.at("/password").asText(""));
         resource.setExpireAt(node.at("/expireAt").asLong(0));
         return DPUtil.empty(resource.getHost()) || resource.getPort() < 1 ? null : resource;
+    }
+
+    private Resource leaseResource(ObjectNode lease) {
+        Resource resource = resource(lease.at("/resource"));
+        if (null != resource && resource.getChannelId() < 1) {
+            resource.setChannelId(lease.at("/channelId").asInt(0));
+        }
+        return resource;
     }
 
     private Map<String, String> stringMap(JsonNode node) {
@@ -816,6 +871,10 @@ public class ProxyLeaseService {
         return nodeService.keyPrefix() + "proxy:active:" + groupId;
     }
 
+    private String resourceCacheKey(int groupId, int channelId) {
+        return groupId + ":" + channelId;
+    }
+
     private String sessionKey(int groupId, String stateKey) {
         return nodeService.keyPrefix() + "proxy:session:" + groupId + ":" + stateKey;
     }
@@ -848,6 +907,7 @@ public class ProxyLeaseService {
 
     @Data
     private static class Resource {
+        private int channelId;
         private String protocol;
         private String host;
         private int port;

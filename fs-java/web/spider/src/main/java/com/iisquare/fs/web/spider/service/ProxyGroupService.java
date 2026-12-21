@@ -1,6 +1,7 @@
 package com.iisquare.fs.web.spider.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.base.core.util.ApiUtil;
 import com.iisquare.fs.base.core.util.DPUtil;
@@ -63,6 +64,16 @@ public class ProxyGroupService extends JPAServiceBase {
         return info(groupDao, id);
     }
 
+    public ObjectNode detail(Integer id) {
+        ProxyGroup info = info(id);
+        if (null == info) return null;
+        ObjectNode node = DPUtil.toJSON(info, ObjectNode.class);
+        ArrayNode rows = DPUtil.arrayNode();
+        rows.add(node);
+        fillChannels(rows);
+        return node;
+    }
+
     public ProxyGroup byCode(String code) {
         if (DPUtil.empty(code)) return null;
         List<ProxyGroup> list = groupDao.findAll((Specification<ProxyGroup>) (root, query, cb) ->
@@ -74,8 +85,28 @@ public class ProxyGroupService extends JPAServiceBase {
         return groupDao.findAll(Sort.by(Sort.Order.desc("sort"), Sort.Order.desc("id")));
     }
 
-    public ProxyChannel channel(ProxyGroup group) {
-        return null == group || null == group.getChannelId() ? null : channelService.info(group.getChannelId());
+    public List<ProxyChannel> channels(ProxyGroup group) {
+        if (null == group) return Collections.emptyList();
+        List<Integer> channelIds = normalizeChannelIds(group.getChannelIds());
+        if (channelIds.isEmpty()) return Collections.emptyList();
+        Map<Integer, ProxyChannel> channelMap = new LinkedHashMap<>();
+        for (ProxyChannel channel : channelDao.findAllById(channelIds)) {
+            channelMap.put(channel.getId(), channel);
+        }
+        List<ProxyChannel> result = new ArrayList<>();
+        for (Integer channelId : channelIds) {
+            ProxyChannel channel = channelMap.get(channelId);
+            if (null != channel) result.add(channel);
+        }
+        return result;
+    }
+
+    public List<ProxyChannel> enabledChannels(ProxyGroup group) {
+        List<ProxyChannel> result = new ArrayList<>();
+        for (ProxyChannel channel : channels(group)) {
+            if (Objects.equals(1, channel.getStatus())) result.add(channel);
+        }
+        return result;
     }
 
     public ObjectNode search(Map<String, Object> param, Map<?, ?> args) {
@@ -87,7 +118,11 @@ public class ProxyGroupService extends JPAServiceBase {
                 predicates.add(cb.equal(root.get("status"), DPUtil.parseInt(param.get("status"))));
             }
             int channelId = DPUtil.parseInt(param.get("channelId"));
-            if (channelId > 0) predicates.add(cb.equal(root.get("channelId"), channelId));
+            if (channelId > 0) {
+                predicates.add(cb.like(
+                        cb.concat(cb.concat(",", root.get("channelIds")), ","),
+                        "%," + channelId + ",%"));
+            }
             String name = DPUtil.trim(DPUtil.parseString(param.get("name")));
             if (!DPUtil.empty(name)) predicates.add(cb.like(root.get("name"), "%" + name + "%"));
             String code = DPUtil.trim(DPUtil.parseString(param.get("code")));
@@ -97,7 +132,7 @@ public class ProxyGroupService extends JPAServiceBase {
         JsonNode rows = format(ApiUtil.rows(result));
         if (!DPUtil.empty(args.get("withUserInfo"))) rbacService.fillUserInfo(rows, "createdUid", "updatedUid");
         if (!DPUtil.empty(args.get("withStatusText"))) fillStatus(rows, status());
-        if (!DPUtil.empty(args.get("withChannelInfo"))) fillInfo(channelDao, rows, "channelId");
+        fillChannels(rows);
         return result;
     }
 
@@ -110,7 +145,7 @@ public class ProxyGroupService extends JPAServiceBase {
             item.put("id", group.getId());
             item.put("name", group.getName());
             item.put("code", group.getCode());
-            item.put("protocol", DPUtil.empty(group.getProtocol()) ? "http" : group.getProtocol());
+            item.put("protocol", DPUtil.parseString(group.getProtocol()));
             item.put("strategy", group.getStrategy());
             rows.add(item);
         }
@@ -129,13 +164,20 @@ public class ProxyGroupService extends JPAServiceBase {
         if (null != exists && !Objects.equals(exists.getId(), id)) {
             return ApiUtil.result(1003, "分组标识已存在", code);
         }
-        ProxyChannel channel = channelService.info(DPUtil.parseInt(param.get("channelId")));
-        if (null == channel) return ApiUtil.result(1004, "所属渠道不存在", null);
+        List<Integer> channelIds = normalizeChannelIds(param.get("channelIds"));
+        if (channelIds.isEmpty()) return ApiUtil.result(1004, "请至少选择一个代理渠道", null);
+        if (channelDao.findAllById(channelIds).size() != channelIds.size()) {
+            return ApiUtil.result(1004, "所选代理渠道不存在", null);
+        }
         int status = DPUtil.parseInt(param.get("status"));
         if (!status().containsKey(status)) return ApiUtil.result(1005, "状态异常", status);
         String strategy = DPUtil.trim(DPUtil.parseString(param.get("strategy"))).toLowerCase(Locale.ROOT);
         if (DPUtil.empty(strategy)) strategy = "round_robin";
         if (!strategies().containsKey(strategy)) return ApiUtil.result(1006, "调度策略异常", strategy);
+        String protocol = DPUtil.trim(DPUtil.parseString(param.get("protocol"))).toLowerCase(Locale.ROOT);
+        if (!DPUtil.empty(protocol) && !channelService.protocols().containsKey(protocol)) {
+            return ApiUtil.result(1007, "代理协议异常", protocol);
+        }
         ProxyGroup info;
         if (id > 0) {
             if (!rbacService.hasPermit(request, "modify")) return ApiUtil.result(9403, null, null);
@@ -147,8 +189,8 @@ public class ProxyGroupService extends JPAServiceBase {
         }
         info.setName(name);
         info.setCode(code);
-        info.setChannelId(channel.getId());
-        info.setProtocol(channelService.normalizeProtocol(param.get("protocol")));
+        info.setChannelIds(joinChannelIds(channelIds));
+        info.setProtocol(protocol);
         info.setRegion(DPUtil.parseString(param.get("region")));
         info.setStrategy(strategy);
         info.setBatchSize(atLeastOne(param.get("batchSize"), 1));
@@ -164,7 +206,7 @@ public class ProxyGroupService extends JPAServiceBase {
         info.setStatus(status);
         info.setDescription(DPUtil.parseString(param.get("description")));
         info = save(groupDao, info, rbacService.uid(request));
-        return ApiUtil.result(0, null, info);
+        return ApiUtil.result(0, null, detail(info.getId()));
     }
 
     public JsonNode format(JsonNode rows) {
@@ -175,6 +217,50 @@ public class ProxyGroupService extends JPAServiceBase {
         return fillInfo(groupDao, rows, properties);
     }
 
+    private void fillChannels(JsonNode rows) {
+        if (null == rows || !rows.isArray() || rows.isEmpty()) return;
+        Map<Integer, List<Integer>> idsByGroup = new LinkedHashMap<>();
+        Set<Integer> allChannelIds = new LinkedHashSet<>();
+        for (JsonNode row : rows) {
+            int groupId = row.at("/id").asInt(0);
+            if (groupId < 1) continue;
+            List<Integer> channelIds = normalizeChannelIds(row.at("/channelIds").asText(""));
+            idsByGroup.put(groupId, channelIds);
+            allChannelIds.addAll(channelIds);
+        }
+        if (idsByGroup.isEmpty()) return;
+        Map<Integer, ProxyChannel> channelMap = new LinkedHashMap<>();
+        if (!allChannelIds.isEmpty()) {
+            for (ProxyChannel channel : channelDao.findAllById(allChannelIds)) {
+                channelMap.put(channel.getId(), channel);
+            }
+        }
+        Map<Integer, String> statuses = status();
+        Map<String, String> adapters = channelService.adapters();
+        for (JsonNode row : rows) {
+            ObjectNode node = (ObjectNode) row;
+            int groupId = node.at("/id").asInt(0);
+            ArrayNode channelIds = node.putArray("channelIds");
+            ArrayNode channels = node.putArray("channels");
+            List<String> names = new ArrayList<>();
+            for (Integer channelId : idsByGroup.getOrDefault(groupId, Collections.emptyList())) {
+                ProxyChannel channel = channelMap.get(channelId);
+                if (null == channel) continue;
+                channelIds.add(channelId);
+                names.add(channel.getName());
+                ObjectNode item = channels.addObject();
+                item.put("id", channel.getId());
+                item.put("name", channel.getName());
+                item.put("adapter", channel.getAdapter());
+                item.put("adapterText", adapters.getOrDefault(channel.getAdapter(), channel.getAdapter()));
+                item.put("protocol", channel.getProtocol());
+                item.put("status", channel.getStatus());
+                item.put("statusText", statuses.getOrDefault(channel.getStatus(), "未知"));
+            }
+            node.put("channelNames", String.join("、", names));
+        }
+    }
+
     public Map<String, Object> remove(List<Integer> ids) {
         if (null == ids || ids.isEmpty()) return ApiUtil.result(0, null, 0);
         long references = templateDao.count((Specification<com.iisquare.fs.web.spider.entity.Template>)
@@ -183,6 +269,21 @@ public class ProxyGroupService extends JPAServiceBase {
             return ApiUtil.result(1403, "代理分组已被模板引用，请先调整模板配置", references);
         }
         return remove(groupDao, ids);
+    }
+
+    private List<Integer> normalizeChannelIds(Object value) {
+        Set<Integer> result = new LinkedHashSet<>();
+        List<Integer> parsed = DPUtil.parseIntList(value);
+        if (null != parsed) {
+            for (Integer channelId : parsed) {
+                if (null != channelId && channelId > 0) result.add(channelId);
+            }
+        }
+        return new ArrayList<>(result);
+    }
+
+    private String joinChannelIds(List<Integer> channelIds) {
+        return String.join(",", channelIds.stream().map(String::valueOf).toList());
     }
 
     private int atLeastOne(Object value, int defaultValue) {

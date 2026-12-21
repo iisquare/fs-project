@@ -26,6 +26,7 @@
 - 页面类型由静态 HTML DOM 判定，`type` 取值为 `list`（列表）、`detail`（详情）或 `other`（其他）。
 - 每次采集会按目标 Mongo 集合比对当前页面链接。发现新链接后，将新链接和本次页面中已判定为 `list` 的旧链接以强制重采方式入队。
 - `crawl_times` 累计页面采集次数，`new_link_times` 累计该页面发现新链接的次数，两项均使用 MongoDB `$inc` 原子更新。
+- 模板配置的 `params.collectExternalLinks` 控制泛采集、智能采集是否自动跟随外链，未配置时为 `true`。设为 `false` 后，自动发现的链接必须与当前任务链接同主机名，同一链路从各自的种子链接逐跳保持该域名，同时仍需满足白名单和黑名单；手工提交的种子链接不受此限制。单页采集、定向采集不自动扩展链接，不适用此项。该配置随模板发布写入作业快照，不在执行作业时作单次覆盖。
 
 ### 实体
 
@@ -48,10 +49,11 @@
 - 代理渠道（Proxy Channel）维护静态资源池或渠道提取 API，内置 `static`、`generic`、
   快代理、巨量IP、芝麻代理、IPIDEA、Bright Data 适配器。提取参数和响应字段映射均保存在
   渠道 JSON 配置中，不依赖固定 SDK。
-- 代理分组（Proxy Group）定义协议、区域、轮换策略、租约时长、粘性时长、最大活动租约、
-  超时和失败阈值。模板通过 `proxyGroupId` 选择分组，并配置 `rotate`（每任务轮换）或
-  `sticky`（粘性使用）。
-- 状态保持支持 `template` 和 `task` 两种作用域。状态（HTTP Cookie/认证请求头、
+- 代理分组（Proxy Group）通过 `channel_ids` 配置一个或多个渠道，将这些渠道返回的资源合并成一个资源池，
+  统一使用分组配置的协议、区域、轮换策略、租约时长、粘性时长、最大活动租约、超时和失败
+  阈值。已删除或禁用的渠道会在运行时自动剔除，某个渠道提取失败时会继续使用其他可用渠道。模板通过 `proxyGroupId` 选择分组，
+  并配置 `rotate`（每任务轮换）或 `sticky`（粘性使用）。
+- 状态保持支持“按模板保持”和“按任务保持”两种模式。状态（HTTP Cookie/认证请求头、
   Playwright storage state）与代理资源绑定在 Redis 租约中，任务上报时回写；资源失效
   后保留状态并在下次申请时重新绑定资源。
 - `/node/obtain` 在分配任务时返回代理配置和初始状态，`/node/report` 完成状态回写、
@@ -67,6 +69,10 @@
 ```bash
 mysql -u root -p fs_project < docs/fs_project_spider_proxy.sql
 ```
+
+已有旧版代理分组数据时，先执行一次
+`docs/fs_project_spider_proxy_group_channels_upgrade.sql`，将分组原有的单渠道写入 `channel_ids`，
+再删除旧的 `channel_id` 字段。
 
 分组申请示例：
 
