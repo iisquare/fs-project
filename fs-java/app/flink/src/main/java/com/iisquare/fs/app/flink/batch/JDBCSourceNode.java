@@ -47,7 +47,7 @@ public class JDBCSourceNode extends AbstractJDBCSource<DataStream<Row>> {
         RowTypeInfo typeInfo = meta(url, driver, username, password, sql);
         // BATCH模式要求有界数据源，使用FLIP-27实现
         JDBCBoundedSource bounded = new JDBCBoundedSource(url, driver, username, password, sql, fetchSize, typeInfo);
-        DataStream<Row> stream = runner(FlinkRunner.class).stream()
+        DataStream<Row> stream = runner(FlinkRunner.class).environment()
                 // 显式传入RowTypeInfo，保证下游Table API能识别字段名与类型
                 .fromSource(bounded, WatermarkStrategy.noWatermarks(), getName(), typeInfo)
                 .setParallelism(parallelism);

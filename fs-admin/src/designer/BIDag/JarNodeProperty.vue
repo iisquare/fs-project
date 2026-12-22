@@ -44,6 +44,7 @@ const localMode = computed({
     }
   },
 })
+const showJarUpdateNotice = computed(() => !localMode.value)
 const nodes = computed(() => (selectedJar.value?.nodes ?? [])
   .filter((node: any) => ['source', 'transform', 'sink'].includes(node.kind)))
 const jarOptions = computed(() => {
@@ -338,6 +339,22 @@ onBeforeUnmount(() => {
         </el-descriptions>
       </property-section>
 
+      <el-alert
+        v-if="showJarUpdateNotice"
+        type="warning"
+        :closable="false"
+        show-icon
+        class="jar-update-tip"
+        title="JAR 更新与生效说明"
+      >
+        <div>
+          JAR 节点在每次调试或作业启动时按当前编排加载实际引用的节点 JAR。本地 Flink 与远程 Spark/Flink
+          会按本次执行附加节点 JAR，重新提交即可；本地 Spark 会复用常驻会话中的同名类，替换同名作业类后需重启
+          本地 SparkContext（BI“运行状态”页）并重新提交。运行中的作业保持启动时的版本，不支持在同一运行中作业内热替换同名类；
+          远程集群需能访问节点 JAR 地址，仅使用内置节点的流程不受影响。
+        </div>
+      </el-alert>
+
     </el-form>
   </property-panel>
 </template>
@@ -378,6 +395,19 @@ onBeforeUnmount(() => {
   flex: 1 1 0;
   width: 0;
   min-width: 0;
+}
+.jar-update-tip {
+  margin-top: 6px;
+  margin-bottom: 0;
+  :deep(.el-alert__title) {
+    font-size: 12px;
+    font-weight: 600;
+  }
+  :deep(.el-alert__description) {
+    margin-top: 4px;
+    font-size: 11px;
+    line-height: 1.55;
+  }
 }
 .local-class-input :deep(.el-textarea__inner) {
   min-height: 52px !important;

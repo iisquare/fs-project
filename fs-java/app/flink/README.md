@@ -60,4 +60,7 @@ FlinkUtil.union()
 - 正式运行时应配置可被计算节点访问的 `jarURI`，由 `JarClassLoader` 加载插件。
 - Flink 2.x 用户代码默认使用 child-first classloader；不要将框架主依赖重复打包进插件，
   否则可能因类型来自不同 Class 实例而导致校验失败。
-- 本地调试可使用 `FlinkApplication.debug(uri)`，默认限制 JDBC 数据源读取 200 行；`FlinkApplication.debug(uri, 0)` 表示不限制。
+- 本地调试可在 `/bi/diagram/model` 导出编排，再把文件地址传给
+  `FlinkApplication.main("file:///path/to/diagram.json")`；需要限制 JDBC 数据源读取行数时，
+  可使用 `FlinkApplication.debug(uri)`（默认 200 行）或 `FlinkApplication.debug(uri, 0)`
+  （不限制）。该入口只读取 `fs-bi-diagram` v1 导出文件，不访问编排服务接口。

@@ -47,6 +47,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
@@ -587,10 +588,22 @@ public class DAGService extends ServiceBase {
             result.put("table", table);
             ArrayNode columns = result.putArray("columns");
             DatabaseMetaData meta = connection.getMetaData();
+            Map<Integer, String> primaryKeyMap = new TreeMap<>();
+            try (ResultSet primaryKeys = meta.getPrimaryKeys(catalog, schema, name)) {
+                while (primaryKeys.next()) {
+                    String columnName = primaryKeys.getString("COLUMN_NAME");
+                    if (!DPUtil.empty(columnName)) {
+                        primaryKeyMap.put(primaryKeys.getInt("KEY_SEQ"), columnName);
+                    }
+                }
+            } catch (Exception ignored) {
+                // 部分驱动或视图不支持读取主键，不影响字段结构展示
+            }
             try (ResultSet resultSet = meta.getColumns(catalog, schema, name, "%")) {
                 while (resultSet.next()) {
                     ObjectNode column = columns.addObject();
-                    column.put("name", resultSet.getString("COLUMN_NAME"));
+                    String columnName = resultSet.getString("COLUMN_NAME");
+                    column.put("name", columnName);
                     String typeName = resultSet.getString("TYPE_NAME");
                     String className = "";
                     try {
@@ -603,8 +616,12 @@ public class DAGService extends ServiceBase {
                     column.put("nullable", resultSet.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls);
                     column.put("remark", DPUtil.parseString(resultSet.getString("REMARKS")));
                     column.put("index", resultSet.getInt("ORDINAL_POSITION"));
+                    column.put("primaryKey", primaryKeyMap.values().stream()
+                            .anyMatch(primary -> primary.equalsIgnoreCase(columnName)));
                 }
             }
+            ArrayNode primaryKeys = result.putArray("primaryKeys");
+            primaryKeyMap.values().forEach(primaryKeys::add);
             if (columns.isEmpty()) {
                 return ApiUtil.result(1004, "目标表不存在或没有可读取字段", table);
             }
@@ -643,9 +660,11 @@ public class DAGService extends ServiceBase {
         }
         JsonNode data = DPUtil.toJSON(ApiUtil.data(result, Object.class));
         String remoteId = remoteJobId(data);
-        // 远程提交与流式计算均为异步执行，本地批处理同步完成后即为终态
+        // 远程、流式以及计算服务在后台执行的本地批处理均为异步提交。
+        // 兼容旧版计算服务：未返回 asynchronous 的本地批处理仍按同步完成后即终态处理。
         boolean asynchronous = "remote".equals(frame.at("/cluster/mode").asText(""))
-                || "stream".equals(diagram.getModel());
+                || "stream".equals(diagram.getModel())
+                || data.path("asynchronous").asBoolean(false);
         String state = asynchronous ? Job.STATE_RUNNING : Job.STATE_FINISHED;
         if (asynchronous && DPUtil.empty(remoteId)) {
             String message = "作业已提交，但计算服务未返回远程作业标识，无法自动同步运行状态";
@@ -1237,6 +1256,11 @@ public class DAGService extends ServiceBase {
             default:
                 return ApiUtil.result(1500, "计算引擎异常", engine);
         }
+    }
+
+    public Map<String, Object> restartSparkRuntime() {
+        return RpcUtil.result(sparkRpc.post(
+                "/bi/runtime/restart", DPUtil.objectNode()));
     }
 
     /**

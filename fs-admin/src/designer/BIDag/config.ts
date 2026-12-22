@@ -95,13 +95,13 @@ pool.close();
   JDBCSource: {
     summary: '通过数据源读取关系型数据库。普通查询适合一般 SQL；游标分页适合大表、单次结果集过大或查询容易超时的场景。',
     points: [
-      '普通查询在 Spark 与 Flink 下分别使用各自 JDBC 数据源；多配置遍历和游标分页目前只支持 Spark。游标分页按遍历字段固定升序逐页读取。',
-      '游标字段按填写顺序生成复合键条件，必须非空、唯一且可排序，通常使用主键；建议为这些字段建立联合索引。',
-      '起始位置（不含）用于增量续跑：按遍历字段名填写上次处理到的游标值，只读取严格位于其后的记录；复合游标必须提供全部字段的非空值，各值可用 #{参数路径} 带入。',
-      '游标分页固定使用单分区，不能同时使用分区字段和分区数；普通查询的分区参数与游标字段含义不同。',
-      '多配置遍历会先为每组参数替换 SQL 占位符，再按所选模式读取；各次结果的字段结构必须一致。',
+      'Spark 批处理支持普通查询和游标分页；Flink 批处理只执行普通查询，仅开放抓取条数调优。',
+      '普通查询的分区读取默认关闭；关闭时可预先保存分区配置但不生效，开启后必须完整填写分区字段、上下界和至少 2 个分区。',
+      '游标分页按遍历字段的填写顺序生成复合游标，固定单分区。通过“获取表名”生成查询时会自动采用表主键；手工 SQL 或无法读取主键时需手动填写。',
+      '指定起始位置默认关闭，从查询结果头部开始读取。开启后必须为全部遍历字段提供值，字段值可为 NULL、空字符串或 #{参数路径}；NULL 按最小值排在最前，空字符串按普通文本比较。',
+      '抓取条数是 JDBC 每次从数据库取回的记录数，不等同于游标分页的每页条数。多配置遍历会为上游数组中的每组参数分别执行查询。',
     ],
-    example: '示例：readMode=roll，rollFields=tenant_id,id，rollStartAfter={"tenant_id":"A","id":"#{lastId}"}，rollBatchSize=1000',
+    example: '示例：readMode=roll，rollFields=tenant_id,id，rollStartEnabled=true，rollStartAfter={"tenant_id":"A","id":"#{lastId}"}，rollBatchSize=1000',
   },
   FilterTransform: {
     summary: '保留满足条件的记录。条件只作用于一个字段，多个条件请串联多个过滤节点，或使用 SQL 节点。',
@@ -319,69 +319,6 @@ export const fields: any = {
     },
     {
       key: 'maxBytes', label: '最大文件字节数', component: 'number', placeholder: '默认 104857600',
-    },
-  ],
-  JDBCSource: [
-    {
-      key: 'datasourceId', label: '数据源', component: 'datasource', datasourceTypes: ['mysql', 'doris', 'postgresql', 'dameng'],
-      placeholder: '输入名称检索数据源', clearOptions: ['url', 'driver', 'username', 'password'],
-    },
-    {
-      key: 'sql', label: '查询语句', component: 'sql', dialect: 'sql',
-      placeholder: '点击“获取表名”选择数据表并生成查询，或直接输入 SQL',
-      help: '可使用 #{参数路径} 引用上游配置，字符串参数需保留引号；Spark 多配置遍历时每组参数分别生成一次查询。',
-    },
-    {
-      key: 'readMode', label: '读取模式', component: 'buttonGroup', engines: ['spark'],
-      options: [
-        { value: 'query', label: '普通查询' },
-        { value: 'roll', label: '游标分页' },
-      ],
-      help: '普通查询使用 Spark 原生 jdbc；游标分页按遍历字段固定升序逐页读取，固定单分区且不能设置分区字段或分区数。',
-    },
-    {
-      key: 'rollFields', label: '遍历字段', engines: ['spark'],
-      placeholder: '例如 tenant_id,id',
-      showIf: (options: any) => options.readMode === 'roll',
-      help: '必填，多个字段用英文逗号分隔且不能重复，必须存在于查询结果。字段顺序决定游标条件，应唯一、非空、可排序并建立联合索引，通常使用主键。',
-    },
-    {
-      key: 'rollStartAfter', label: '起始位置（不含）', component: 'json', engines: ['spark'],
-      placeholder: '例如 {"tenant_id":"A","id":100}；留空从头读取',
-      showIf: (options: any) => options.readMode === 'roll',
-      help: '可选，用于增量续跑。按遍历字段名填写上次处理到的值，只读取严格位于该位置之后的记录。复合游标必须填写全部遍历字段；各值可使用 "#{参数路径}" 引用上游参数。',
-    },
-    {
-      key: 'rollBatchSize', label: '每页条数', component: 'number', engines: ['spark'], min: 1,
-      placeholder: '默认 1000',
-      showIf: (options: any) => options.readMode === 'roll',
-      help: '每页读取条数。过小会增加查询次数，过大则可能放大数据库读取压力，默认 1000。',
-    },
-    {
-      key: 'fetchSize', label: '抓取条数', component: 'number',
-      help: 'JDBC ResultSet 的单次抓取条数；0 使用驱动默认值，与游标分页的每页条数不同。',
-    },
-    {
-      key: 'partitionColumn', label: '分区字段', engines: ['spark'],
-      showIf: (options: any) => options.readMode !== 'roll',
-      help: '普通查询专用的 Spark 并行分区字段，不是游标分页字段；填写后需同时填写下界、上界和分区数。',
-    },
-    {
-      key: 'lowerBound', label: '下界', engines: ['spark'],
-      showIf: (options: any) => options.readMode !== 'roll',
-    },
-    {
-      key: 'upperBound', label: '上界', engines: ['spark'],
-      showIf: (options: any) => options.readMode !== 'roll',
-    },
-    {
-      key: 'numPartitions', label: '分区数', component: 'number', engines: ['spark'], min: 1,
-      showIf: (options: any) => options.readMode !== 'roll',
-      help: '与分区字段、下界和上界一起使用，表示普通查询的 Spark 并行读取分区数量。',
-    },
-    {
-      key: 'iterable', label: '多配置遍历', component: 'switch', engines: ['spark'],
-      help: '开启后遍历上游数组中的每个元素并分别查询，再将结果纵向合并；使用带外层键的参数时，应把参数前缀指向数组字段。',
     },
   ],
   MongoSource: [
@@ -654,6 +591,11 @@ export const fields: any = {
   ],
   ConsoleSink: [
     { key: 'echoConfig', label: '输出配置', component: 'switch' },
+    {
+      key: 'transaction', label: '启用显式事务', component: 'switch',
+      disabled: true,
+      disabledHelp: '控制台输出不涉及数据库事务。',
+    },
   ],
   JDBCSink: [
     {
@@ -662,12 +604,22 @@ export const fields: any = {
     },
     { key: 'table', label: '目标表', component: 'resource', resourceLabel: '表名', placeholder: 'schema.table' },
     { key: 'mode', label: '写入模式', component: 'select', options: ['append', 'overwrite', 'upsert'] },
-    { key: 'keyFields', label: '主键字段', placeholder: 'domain,path' },
-    { key: 'updateExclude', label: '不更新字段', placeholder: 'created_time' },
+    { key: 'keyFields', label: '主键字段', placeholder: '多个字段用英文逗号分隔' },
+    { key: 'updateExclude', label: '不更新字段', placeholder: '多个字段用英文逗号分隔' },
     { key: 'batchSize', label: '批大小', component: 'number' },
     {
+      key: 'transaction', label: '启用显式事务', component: 'switch',
+      disabled: (data: any, context: any) =>
+        context?.engine === 'spark' && data.mode !== 'upsert',
+      disabledHelp: (data: any, context: any) =>
+        context?.engine === 'spark' && data.mode !== 'upsert'
+          ? 'Spark 原生 append/overwrite 由 Spark 按分区提交，不支持通过该开关关闭或合并事务。'
+          : '',
+      help: '默认关闭，使用自动提交。开启后：Spark upsert 将整个 Dataset 放在一个显式事务中，失败全部回滚，可能形成长事务；Flink 每个写入批次在同一事务中提交或回滚，后续批次失败不会回滚已提交批次。',
+    },
+    {
       key: 'flushInterval', label: '刷新超时(ms)', component: 'number', engines: ['flink'],
-      help: '达到批大小立即提交；不足一批时，从首条记录进入缓冲起超过该时间也会提交。',
+      help: '达到批大小立即写入；不足一批时，从首条记录进入缓冲起超过该时间也会写入。',
     },
   ],
   MongoSink: [
@@ -691,6 +643,11 @@ export const fields: any = {
     { key: 'idFieldList', label: '主键字段', placeholder: '多个字段用英文逗号分隔' },
     { key: 'batchSize', label: '批大小', component: 'number' },
     {
+      key: 'transaction', label: '启用显式事务', component: 'switch',
+      disabled: true,
+      disabledHelp: 'MongoDB写入当前按bulk自动提交，不支持显式事务；多文档事务需要副本集/分片集群和专用会话写入。',
+    },
+    {
       key: 'flushInterval', label: '刷新超时(ms)', component: 'number', engines: ['flink'],
       help: '达到批大小立即提交；不足一批时，从首条记录进入缓冲起超过该时间也会提交。',
     },
@@ -706,6 +663,11 @@ export const fields: any = {
       help: '必须使用 $rows 接收当前批次；默认创建语句可按业务主键改为 MERGE。',
     },
     { key: 'batchSize', label: '批大小', component: 'number' },
+    {
+      key: 'transaction', label: '启用显式事务', component: 'switch',
+      disabled: true,
+      disabledHelp: '每个UNWIND批次本身是Neo4j自动提交事务，不提供跨批次事务开关。',
+    },
     {
       key: 'flushInterval', label: '刷新超时(ms)', component: 'number', engines: ['flink'],
       help: '达到批大小立即提交；不足一批时，从首条记录进入缓冲起超过该时间也会提交。',
@@ -734,6 +696,11 @@ export const fields: any = {
     { key: 'entityLabel', label: '本体实体', component: 'ontologyEntity', placeholder: '选择本体内实体' },
     { key: 'batchSize', label: '批大小', component: 'number' },
     {
+      key: 'transaction', label: '启用显式事务', component: 'switch',
+      disabled: true,
+      disabledHelp: '每个UNWIND批次本身是Neo4j自动提交事务，不提供跨批次事务开关。',
+    },
+    {
       key: 'flushInterval', label: '刷新超时(ms)', component: 'number', engines: ['flink'],
       help: '达到批大小立即提交；不足一批时，从首条记录进入缓冲起超过该时间也会提交。',
     },
@@ -753,6 +720,11 @@ export const fields: any = {
     },
     { key: 'batchSize', label: '批大小', component: 'number' },
     {
+      key: 'transaction', label: '启用显式事务', component: 'switch',
+      disabled: true,
+      disabledHelp: 'Elasticsearch Bulk不支持多文档事务，部分失败或重试可能产生部分成功。',
+    },
+    {
       key: 'flushInterval', label: '刷新超时(ms)', component: 'number', engines: ['flink'],
       placeholder: '0 使用连接器默认值',
     },
@@ -771,6 +743,11 @@ export const fields: any = {
     { key: 'topicKey', label: '动态主题字段', placeholder: '消息JSON中的字段名（Spark/Flink）' },
     { key: 'partitionKey', label: '动态分区字段', engines: ['flink'], placeholder: '消息JSON中的字段名' },
     { key: 'messageField', label: '消息字段', placeholder: '默认读取 message' },
+    {
+      key: 'transaction', label: '启用显式事务', component: 'switch',
+      disabled: true,
+      disabledHelp: 'Kafka事务由“Flink投递语义”控制；选择EXACTLY_ONCE时按检查点提交事务。',
+    },
     {
       key: 'semantic', label: 'Flink投递语义', component: 'select',
       engines: ['flink'], models: ['stream'], options: ['NONE', 'AT_LEAST_ONCE', 'EXACTLY_ONCE'],
@@ -835,12 +812,13 @@ const widgets = [{
     widget('HttpSource', 'HTTP读取', '请求远端HTTP接口并读取JSON数据', 'flow.config', { spark: ['batch'], flink: ['batch'] }, {
       url: '', method: 'GET', params: {}, headers: {},
       body: { type: 'none', content: '', form: {} },
-      timeout: 30, sslVerify: true, checkField: 'code', checkValue: '0',
-      dataField: 'data', limit: 0,
+      timeout: 30, sslVerify: true, checkField: '', checkValue: '',
+      dataField: '', limit: 0,
     }),
     widget('JDBCSource', '数据库读取', '关系型数据库读取', 'basic.database', { spark: ['batch'], flink: ['batch'] }, {
-      datasourceId: undefined, sql: '', readMode: 'query', rollFields: '', rollStartAfter: '', rollBatchSize: 1000, fetchSize: 0,
-      partitionColumn: '', lowerBound: '', upperBound: '', numPartitions: 0, iterable: false,
+      datasourceId: undefined, sql: '', readMode: 'query', rollFields: '', rollStartEnabled: false,
+      rollStartAfter: '', rollBatchSize: 1000, fetchSize: 0,
+      partitionEnabled: false, partitionColumn: '', lowerBound: '', upperBound: '', numPartitions: 0, iterable: false,
     }),
     widget('MongoSource', 'MongoDB读取', 'MongoDB读取', 'basic.mongodb', { spark: ['batch'] }, {
       datasourceId: undefined, database: '', collection: '', pipeline: '',
@@ -919,34 +897,35 @@ const widgets = [{
   name: '数据写入',
   children: [
     widget('ConsoleSink', '控制台输出', '控制台输出', 'flow.sink', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
-      echoConfig: false,
+      echoConfig: false, transaction: false,
     }),
     widget('HttpSink', 'HTTP写入', '将上游数据提交到远端HTTP接口', 'flow.sink', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       url: '', method: 'POST', params: {}, headers: {},
       body: { type: 'json', content: '', form: {} },
       timeout: 30, sslVerify: true, payloadMode: 'record', payloadField: '',
-      batchSize: 1, flushInterval: 5000, retryCount: 0, checkField: '', checkValue: '', dataField: '',
+      batchSize: 1, flushInterval: 5000, retryCount: 0, checkField: '', checkValue: '', dataField: '', transaction: false,
     }),
     widget('JDBCSink', '数据库写入', '关系型数据库写入，支持主键 upsert', 'basic.database', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
-      datasourceId: undefined, table: '', mode: 'append', keyFields: '', updateExclude: '', batchSize: 500, flushInterval: 5000,
+      datasourceId: undefined, table: '', mode: 'append', keyFields: '', updateExclude: '', batchSize: 500,
+      flushInterval: 5000, transaction: false,
     }),
     widget('MongoSink', 'MongoDB写入', 'MongoDB写入', 'basic.mongodb', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       datasourceId: undefined, database: '', collection: '',
-      operationType: 'update', idFieldList: '', batchSize: 1000, flushInterval: 5000,
+      operationType: 'update', idFieldList: '', batchSize: 1000, flushInterval: 5000, transaction: false,
     }),
     widget('Neo4jSink', 'Neo4j写入', '通过Cypher UNWIND批量写入图数据', 'basic.neo4j', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       datasourceId: undefined, cypher: 'UNWIND $rows AS row\nCREATE (n:Record)\nSET n += row', batchSize: 500, flushInterval: 5000,
-      requiredFields: [], allowedFields: [],
+      requiredFields: [], allowedFields: [], transaction: false,
     }),
     widget('OntologySink', '知识图谱写入', '按本体实体写入Neo4j图数据', 'layout.knowledgeGraph', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
-      datasourceId: undefined, ontologyId: undefined, entityLabel: '', batchSize: 500, flushInterval: 5000,
+      datasourceId: undefined, ontologyId: undefined, entityLabel: '', batchSize: 500, flushInterval: 5000, transaction: false,
     }),
     widget('ElasticsearchSink', 'Elasticsearch写入', 'Elasticsearch写入', 'basic.elasticsearch', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
-      datasourceId: undefined, collection: '', idField: '', mode: 'index', batchSize: 1000, flushInterval: 0,
+      datasourceId: undefined, collection: '', idField: '', mode: 'index', batchSize: 1000, flushInterval: 0, transaction: false,
     }),
     widget('KafkaSink', 'Kafka写入', 'Kafka流式或批量消息写入', 'basic.kafka', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       datasourceId: undefined, topic: '', checkpoint: '', topicKey: '', partitionKey: '',
-      messageField: 'message', semantic: 'AT_LEAST_ONCE',
+      messageField: 'message', semantic: 'AT_LEAST_ONCE', transaction: false,
     }),
   ],
 }, {
@@ -967,7 +946,7 @@ const widgets = [{
       url: '', method: 'GET', params: {}, headers: {},
       body: { type: 'none', content: '', form: {} },
       timeout: 30, sslVerify: true,
-      checkField: 'code', checkValue: '0', dataField: 'data',
+      checkField: '', checkValue: '', dataField: '',
     }),
     widget('DateGenerateConfig', '日期参数', '生成日期参数', 'basic.schedule', { spark: ['batch', 'stream'], flink: ['batch', 'stream'] }, {
       arg: '', datetime: '', pattern: 'yyyy-MM-dd HH:mm:ss', timezone: 'GMT+8', locale: 'zh_CN',

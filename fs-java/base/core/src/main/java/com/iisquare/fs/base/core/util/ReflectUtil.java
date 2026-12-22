@@ -1,15 +1,21 @@
 package com.iisquare.fs.base.core.util;
 
 import java.io.File;
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.net.JarURLConnection;
+import java.net.URISyntaxException;
 import java.net.URL;
-import java.net.URLClassLoader;
+import java.net.URLConnection;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.stream.Stream;
 
 /**
  * 反射处理类
@@ -44,129 +50,81 @@ public class ReflectUtil {
      */
     public static List<String> getClassName(String packageName, boolean childPackage, ClassLoader loader) {
         if (null == loader) loader = ReflectUtil.class.getClassLoader();
-        List<String> fileNames = new ArrayList<>();
+        Set<String> fileNames = new LinkedHashSet<>();
         String packagePath = packageName.replace(".", "/");
-        URL url = loader.getResource(packagePath);
-        if (url != null) {
-            String type = url.getProtocol();
-            if (type.equals("file")) {
-                fileNames = getClassNameByFile(url.getPath(), null, childPackage);
-            } else if (type.equals("jar")) {
-                fileNames = getClassNameByJar(url.getPath(), childPackage);
+        try {
+            Enumeration<URL> resources = loader.getResources(packagePath);
+            while (resources.hasMoreElements()) {
+                fileNames.addAll(getClassNameByUrl(resources.nextElement(), packageName, packagePath, childPackage));
             }
-        } else if (loader instanceof URLClassLoader) {
-            fileNames = getClassNameByJars(((URLClassLoader) loader).getURLs(), packagePath, childPackage);
+        } catch (IOException ignored) {
+            // 无法枚举的类路径资源不应阻断其他位置的扫描。
         }
-        return fileNames;
+        return new ArrayList<>(fileNames);
     }
 
     /**
-     * 从项目文件获取某包下所有类
-     *
-     * @param filePath     文件路径
-     * @param className    类名集合
-     * @param childPackage 是否遍历子包
-     * @return 类的完整名称
+     * 从目录、普通 JAR 或 Spring Boot 嵌套 JAR 的包资源中获取类名。
+     * 可执行 JAR 的资源 URL 可能包含多级 {@code !/}，应交给 URL 对应的
+     * JarURLConnection 处理，不能只按普通 {@code jar:file:...!/} 路径拆包。
      */
-    private static List<String> getClassNameByFile(String filePath, List<String> className, boolean childPackage) {
-        List<String> myClassName = new ArrayList<>();
-        File file = new File(filePath);
-        File[] childFiles = file.listFiles();
-        for (File childFile : childFiles) {
-            if (childFile.isDirectory()) {
-                if (childPackage) {
-                    myClassName.addAll(getClassNameByFile(childFile.getPath(), myClassName, childPackage));
-                }
-            } else {
-                String childFilePath = childFile.getPath();
-                if (childFilePath.endsWith(".class")) {
-                    childFilePath = childFilePath.replaceAll("\\\\", "/");
-                    childFilePath = childFilePath.substring(childFilePath.indexOf("/classes") + 9, childFilePath.lastIndexOf("."));
-                    if (childFilePath.startsWith("java/main/")) {
-                        childFilePath = childFilePath.substring(10);
-                    }
-                    childFilePath = childFilePath.replace("/", ".");
-                    myClassName.add(childFilePath);
-                }
+    private static List<String> getClassNameByUrl(
+            URL url, String packageName, String packagePath, boolean childPackage) {
+        if ("file".equals(url.getProtocol())) {
+            try {
+                return getClassNameByFile(new File(url.toURI()), packageName, childPackage);
+            } catch (URISyntaxException e) {
+                return getClassNameByFile(new File(url.getPath()), packageName, childPackage);
             }
-        }
-
-        return myClassName;
-    }
-
-    /**
-     * 从jar获取某包下所有类
-     *
-     * @param jarPath      jar文件路径
-     * @param childPackage 是否遍历子包
-     * @return 类的完整名称
-     */
-    private static List<String> getClassNameByJar(String jarPath, boolean childPackage) {
-        List<String> myClassName = new ArrayList<>();
-        String[] jarInfo = jarPath.split("!");
-        String jarFilePath = jarInfo[0].substring(jarInfo[0].indexOf("/"));
-        String packagePath;
-        String packagePrefix = "";
-        if (jarInfo.length == 2) {
-            packagePath = jarInfo[1].substring(1);
-        } else {
-            packagePrefix = jarInfo[1].substring(1) + "/";
-            packagePath = jarPath.substring(jarInfo[0].length() + 2).replace("!", "");
         }
         try {
-            JarFile jarFile = new JarFile(jarFilePath);
-            Enumeration<JarEntry> entrys = jarFile.entries();
-            while (entrys.hasMoreElements()) {
-                JarEntry jarEntry = entrys.nextElement();
-                String entryName = jarEntry.getName();
-                if (entryName.endsWith(".class")) {
-                    if (childPackage) {
-                        if (entryName.startsWith(packagePath)) {
-                            entryName = entryName.replace("/", ".").substring(0, entryName.lastIndexOf("."));
-                            myClassName.add(entryName.substring(packagePrefix.length()));
-                        }
-                    } else {
-                        int index = entryName.lastIndexOf("/");
-                        String myPackagePath;
-                        if (index != -1) {
-                            myPackagePath = entryName.substring(0, index);
-                        } else {
-                            myPackagePath = entryName;
-                        }
-                        if (myPackagePath.equals(packagePath)) {
-                            entryName = entryName.replace("/", ".").substring(0, entryName.lastIndexOf("."));
-                            myClassName.add(entryName.substring(packagePrefix.length()));
-                        }
-                    }
-                }
+            URLConnection connection = url.openConnection();
+            if (!(connection instanceof JarURLConnection jarConnection)) return Collections.emptyList();
+            jarConnection.setUseCaches(false);
+            try (JarFile jarFile = jarConnection.getJarFile()) {
+                return getClassNameByJar(jarFile, packagePath, childPackage);
             }
-        } catch (Exception e) {
-            e.printStackTrace();
+        } catch (IOException ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    /**
+     * 从包目录获取类名。URL 已指向目标包目录，直接相对该目录计算类名，
+     * 不再依赖路径中必须存在 {@code /classes} 目录。
+     */
+    private static List<String> getClassNameByFile(File packageDir, String packageName, boolean childPackage) {
+        if (!packageDir.isDirectory()) return Collections.emptyList();
+        List<String> myClassName = new ArrayList<>();
+        Path root = packageDir.toPath();
+        int depth = childPackage ? Integer.MAX_VALUE : 1;
+        try (Stream<Path> paths = Files.walk(root, depth)) {
+            paths.filter(Files::isRegularFile).forEach(path -> {
+                String relative = root.relativize(path).toString().replace(File.separatorChar, '.');
+                if (relative.endsWith(".class")) {
+                    myClassName.add(packageName + "." + relative.substring(0, relative.length() - 6));
+                }
+            });
+        } catch (IOException ignored) {
+            return Collections.emptyList();
         }
         return myClassName;
     }
 
     /**
-     * 从所有jar中搜索该包，并获取该包下所有类
-     *
-     * @param urls         URL集合
-     * @param packagePath  包路径
-     * @param childPackage 是否遍历子包
-     * @return 类的完整名称
+     * 从 JAR 中获取指定包下的类。JarFile 可以是普通 JAR，也可以是类加载器
+     * 为 Spring Boot 嵌套依赖打开的 JAR，因此这里不再自行解析 URL。
      */
-    private static List<String> getClassNameByJars(URL[] urls, String packagePath, boolean childPackage) {
-        List<String> myClassName = new ArrayList<String>();
-        if (urls != null) {
-            for (int i = 0; i < urls.length; i++) {
-                URL url = urls[i];
-                String urlPath = url.getPath();
-                // 不必搜索classes文件夹
-                if (urlPath.endsWith("classes/")) {
-                    continue;
-                }
-                String jarPath = urlPath + "!/" + packagePath;
-                myClassName.addAll(getClassNameByJar(jarPath, childPackage));
-            }
+    private static List<String> getClassNameByJar(JarFile jarFile, String packagePath, boolean childPackage) {
+        List<String> myClassName = new ArrayList<>();
+        String prefix = packagePath.endsWith("/") ? packagePath : packagePath + "/";
+        Enumeration<JarEntry> entries = jarFile.entries();
+        while (entries.hasMoreElements()) {
+            String entryName = entries.nextElement().getName();
+            if (!entryName.startsWith(prefix) || !entryName.endsWith(".class")) continue;
+            String relative = entryName.substring(prefix.length());
+            if (!childPackage && relative.contains("/")) continue;
+            myClassName.add(entryName.substring(0, entryName.length() - 6).replace('/', '.'));
         }
         return myClassName;
     }

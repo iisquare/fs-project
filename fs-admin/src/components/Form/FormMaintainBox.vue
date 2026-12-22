@@ -5,7 +5,7 @@
  * 左侧维护项导航（支持搜索），右侧展示当前维护任务的执行面板。
  * 适用于维护项会持续增加的场景，避免多个维护项平铺展开。
  */
-import { computed, ref } from 'vue';
+import { computed, ref, type Component } from 'vue';
 import * as ElementPlusIcons from '@element-plus/icons-vue';
 import FormMaintain from './FormMaintain.vue';
 
@@ -14,7 +14,8 @@ const props = withDefaults(defineProps<{
     key: string
     title: string
     description?: string
-    api: any
+    api?: any
+    component?: Component
     params?: () => Record<string, any>
     headers?: () => Record<string, any>
   }>
@@ -73,8 +74,12 @@ if (props.items.length && !activeItem.value) {
         </el-scrollbar>
       </el-aside>
       <el-main class="form-maintain-box__main">
+        <component
+          :is="activeItem.component"
+          v-if="activeItem?.component"
+          :key="activeItem.key" />
         <FormMaintain
-          v-if="activeItem"
+          v-else-if="activeItem"
           :key="activeItem.key"
           :title="activeItem.title"
           :description="activeItem.description"

@@ -5,11 +5,7 @@ import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.CoreOptions;
 import org.apache.flink.configuration.RestOptions;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
-import org.springframework.beans.factory.InitializingBean;
 import org.springframework.stereotype.Service;
-
-import java.io.Closeable;
-import java.io.IOException;
 
 /**
  * Flink 本地执行环境。
@@ -17,21 +13,13 @@ import java.io.IOException;
  * Flink 2.x 已移除 DataSet API，流批统一由 DataStream API 承载：
  * - stream：RuntimeExecutionMode.STREAMING
  * - batch：RuntimeExecutionMode.BATCH
+ * 每个作业使用独立环境，避免异步任务之间共享转换图、配置或运行状态。
  */
 @Service
-public class FlinkService implements InitializingBean, Closeable {
+public class FlinkService {
 
-    private StreamExecutionEnvironment streamEnvironment = null;
-    private StreamExecutionEnvironment batchEnvironment = null;
-
-    @Override
-    public void afterPropertiesSet() throws Exception {
-        streamEnvironment = environment(RuntimeExecutionMode.STREAMING);
-        batchEnvironment = environment(RuntimeExecutionMode.BATCH);
-    }
-
-    private StreamExecutionEnvironment environment(RuntimeExecutionMode mode) {
-        Configuration config = new Configuration();
+    private StreamExecutionEnvironment environment(RuntimeExecutionMode mode, Configuration jobConfig) {
+        Configuration config = new Configuration(jobConfig);
         config.set(CoreOptions.DEFAULT_PARALLELISM, 1);
         // Flink 2.x：Configuration#setString(String,String) 已移除，统一使用 ConfigOption
         config.set(RestOptions.BIND_PORT, "7080-7180");
@@ -41,32 +29,20 @@ public class FlinkService implements InitializingBean, Closeable {
         return environment;
     }
 
-    @Override
-    public void close() throws IOException {
-    }
-
     /**
-     * 按处理模式取执行环境：batch-批处理，其余-流处理
-     */
-    public StreamExecutionEnvironment environment(String model) {
-        return "batch".equals(model) ? batchEnvironment : streamEnvironment;
-    }
-
-    /**
-     * 节点调试会实际执行并取消采样作业，使用独立环境避免 Collect Sink 污染后续正式作业。
+     * 为本次提交创建独立执行环境。批处理使用 BATCH，其余使用 STREAMING。
      */
     public StreamExecutionEnvironment newEnvironment(String model) {
+        return newEnvironment(model, new Configuration());
+    }
+
+    /**
+     * 使用作业级配置创建独立执行环境，检查点目录等创建期参数必须在此传入。
+     */
+    public StreamExecutionEnvironment newEnvironment(String model, Configuration jobConfig) {
         RuntimeExecutionMode mode = "batch".equals(model)
                 ? RuntimeExecutionMode.BATCH : RuntimeExecutionMode.STREAMING;
-        return environment(mode);
-    }
-
-    public StreamExecutionEnvironment stream() {
-        return streamEnvironment;
-    }
-
-    public StreamExecutionEnvironment batch() {
-        return batchEnvironment;
+        return environment(mode, jobConfig);
     }
 
 }

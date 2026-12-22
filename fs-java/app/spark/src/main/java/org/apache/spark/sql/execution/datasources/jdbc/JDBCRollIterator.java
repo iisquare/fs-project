@@ -88,10 +88,10 @@ public class JDBCRollIterator extends AbstractIterator<Row> implements Closeable
         Object[] values = new Object[pks.length];
         for (int index = 0; index < pks.length; index++) {
             JsonNode value = node.get(index);
-            if (null == value || value.isNull() || !value.isValueNode()) {
-                throw new IllegalArgumentException("游标分页的起始位置字段值不能为空：" + pks[index]);
+            if (null == value || (!value.isNull() && !value.isValueNode())) {
+                throw new IllegalArgumentException("游标分页的起始位置字段值必须是标量或 null：" + pks[index]);
             }
-            values[index] = DPUtil.toJSON(value, Object.class);
+            values[index] = value.isNull() ? null : DPUtil.toJSON(value, Object.class);
         }
         return values;
     }
@@ -136,7 +136,14 @@ public class JDBCRollIterator extends AbstractIterator<Row> implements Closeable
         StringBuilder sb = new StringBuilder();
         sb.append("select * from ").append(rdd.options.tableOrQuery()).append(" where (");
         sb.append(cursorWhere);
-        sb.append(") order by ").append(DPUtil.implode(", ", quotedPks)).append(" limit ").append(rdd.options.batchSize()).append(";");
+        sb.append(") order by ");
+        // 所有数据库统一按 NULL 最小处理，保证游标比较条件与排序规则一致
+        for (int index = 0; index < quotedPks.length; index++) {
+            if (index > 0) sb.append(", ");
+            sb.append("case when ").append(quotedPks[index])
+                    .append(" is null then 0 else 1 end, ").append(quotedPks[index]);
+        }
+        sb.append(" limit ").append(rdd.options.batchSize()).append(";");
         String sql = sb.toString();
         log.debug(sql);
         stmt = conn.prepareStatement(sql);

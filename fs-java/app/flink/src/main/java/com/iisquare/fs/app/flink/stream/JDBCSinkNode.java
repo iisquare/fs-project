@@ -40,6 +40,7 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
     private Set<String> excludeUpdates;
     private int batchSize;
     private long flushInterval;
+    private boolean transaction;
 
     @Override
     public DAGType<Void> outputType() {
@@ -61,6 +62,7 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         long configuredInterval = options.at("/flushInterval").asLong(5000L);
         flushInterval = configuredInterval <= 0L
                 ? 5000L : Math.min(86400000L, configuredInterval);
+        transaction = options.at("/transaction").asBoolean(false);
         return !DPUtil.empty(url) && table.matches("[A-Za-z0-9_.]+")
                 && Arrays.asList("append", "overwrite", "upsert").contains(mode);
     }
@@ -71,7 +73,7 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         if (null == stream) return null;
         FlinkSinkUtil.object(stream)
                 .sinkTo(new JdbcSink(url, username, password, driver, table, mode,
-                        keyFields, excludeUpdates, batchSize, flushInterval))
+                        keyFields, excludeUpdates, batchSize, flushInterval, transaction))
                 .name(getClass().getSimpleName())
                 .setParallelism("overwrite".equals(mode) ? 1 : parallelism);
         return null;
@@ -95,10 +97,12 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         private final String mode;
         private final List<String> keys;
         private final Set<String> excludeUpdates;
+        private final boolean transaction;
 
         private JdbcSink(String url, String username, String password, String driver,
                          String table, String mode, List<String> keys,
-                         Set<String> excludeUpdates, int batchSize, long flushInterval) {
+                         Set<String> excludeUpdates, int batchSize, long flushInterval,
+                         boolean transaction) {
             super(batchSize, flushInterval);
             this.url = url;
             this.username = username;
@@ -108,13 +112,14 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
             this.mode = mode;
             this.keys = keys;
             this.excludeUpdates = excludeUpdates;
+            this.transaction = transaction;
         }
 
         @Override
         protected BatchWriter<ObjectNode> newWriter(
                 WriterInitContext context, int batchSize, long flushInterval) {
             return new JdbcWriter(context, url, username, password, driver, table, mode,
-                    keys, excludeUpdates, batchSize, flushInterval);
+                    keys, excludeUpdates, batchSize, flushInterval, transaction);
         }
     }
 
@@ -128,13 +133,15 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         private final String mode;
         private final List<String> keys;
         private final Set<String> excludeUpdates;
+        private final boolean transaction;
 
         private transient Connection connection;
         private transient List<String> columns;
 
         private JdbcWriter(WriterInitContext context, String url, String username, String password,
                            String driver, String table, String mode, List<String> keys,
-                           Set<String> excludeUpdates, int batchSize, long flushInterval) {
+                           Set<String> excludeUpdates, int batchSize, long flushInterval,
+                           boolean transaction) {
             super(context, batchSize, flushInterval);
             this.url = url;
             this.username = username;
@@ -144,18 +151,19 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
             this.mode = mode;
             this.keys = keys;
             this.excludeUpdates = excludeUpdates;
+            this.transaction = transaction;
         }
 
         @Override
         protected void openWriter() throws Exception {
             if (!DPUtil.empty(driver)) Class.forName(driver);
             connection = DriverManager.getConnection(url, username, password);
-            connection.setAutoCommit(false);
+            connection.setAutoCommit(!transaction);
             if ("overwrite".equals(mode)) {
                 try (java.sql.Statement statement = connection.createStatement()) {
                     statement.execute("DELETE FROM " + quotedTable());
                 }
-                connection.commit();
+                if (transaction) connection.commit();
             }
         }
 
@@ -175,9 +183,9 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
                     statement.addBatch();
                 }
                 statement.executeBatch();
-                connection.commit();
+                if (transaction) connection.commit();
             } catch (Exception e) {
-                connection.rollback();
+                if (transaction) connection.rollback();
                 throw e;
             }
         }

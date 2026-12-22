@@ -15,6 +15,7 @@ import FieldMapEditor from './FieldMapEditor.vue'
 import TableBrowser from './TableBrowser.vue'
 import ExcelFilePicker from './ExcelFilePicker.vue'
 import HttpNodeProperty from './HttpNodeProperty.vue'
+import DatabaseReadProperty from './DatabaseReadProperty.vue'
 import { contractFor, shapeLabel } from './contract'
 
 const model: any = defineModel()
@@ -179,13 +180,18 @@ const options = computed(() => {
       && model.value.data.options.index) {
     model.value.data.options.collection = model.value.data.options.index
   }
-  // 历史数据库读取节点没有读取模式，按普通 JDBC 查询展示，保持原行为
-  if (model.value.data.type === 'JDBCSource'
-      && !['query', 'roll'].includes(model.value.data.options.readMode)) {
-    model.value.data.options.readMode = 'query'
-  }
   return model.value.data.options
 })
+
+const fieldDisabled = (field: any) => typeof field.disabled === 'function'
+  ? field.disabled(options.value, props.context)
+  : field.disabled === true
+const disabledHelp = (field: any) => {
+  if (!fieldDisabled(field) || !field.disabledHelp) return ''
+  return typeof field.disabledHelp === 'function'
+    ? field.disabledHelp(options.value, props.context)
+    : String(field.disabledHelp)
+}
 
 const handleDelete = () => {
   props.instance.flow.remove(model.value)
@@ -618,7 +624,12 @@ const loadMappingSchema = async () => {
         </el-form-item>
       </property-section>
 
-      <property-section v-if="nodeContract" title="数据格式" :reset-key="model.id">
+      <property-section
+        v-if="nodeContract"
+        title="数据格式"
+        :reset-key="model.id"
+        :open="model.data.type !== 'JDBCSource'"
+      >
         <div class="node-contract">
           <div class="node-contract__port">
             <span>输入</span>
@@ -647,6 +658,11 @@ const loadMappingSchema = async () => {
         :reset-key="model.id"
         :methods="config.httpMethods || []"
         :body-types="config.httpBodyTypes || []" />
+      <DatabaseReadProperty
+        v-else-if="model.data.type === 'JDBCSource'"
+        v-model="options"
+        :engine="context?.engine"
+        :reset-key="model.id" />
       <property-section v-else-if="fields.length" title="参数配置" :reset-key="model.id">
           <div v-if="model.data.type === 'ExcelSource'" class="excel-source-settings">
             <el-form-item label="文件存储">
@@ -670,7 +686,7 @@ const loadMappingSchema = async () => {
             </el-form-item>
           </div>
           <el-form-item
-            :label="['mapping', 'sql', 'buttonGroup'].includes(field.component) ? undefined : field.label"
+            :label="['mapping', 'sql', 'buttonGroup', 'switch'].includes(field.component) ? undefined : field.label"
             :class="{ 'inline-choice-form-item': field.component === 'buttonGroup' }"
             v-for="field in formFields"
             :key="field.key"
@@ -685,7 +701,13 @@ const loadMappingSchema = async () => {
                 >{{ optionLabel(item) }}</el-radio-button>
               </el-radio-group>
             </div>
-            <el-switch v-else-if="field.component === 'switch'" v-model="options[field.key]" />
+            <div v-else-if="field.component === 'switch'" class="switch-field">
+              <div class="switch-field__row">
+                <strong>{{ field.label }}</strong>
+                <el-switch v-model="options[field.key]" :disabled="fieldDisabled(field)" />
+              </div>
+              <TipText v-if="disabledHelp(field)">{{ disabledHelp(field) }}</TipText>
+            </div>
             <el-input-number
               v-else-if="field.component === 'number'"
               v-model="options[field.key]"
@@ -763,7 +785,6 @@ const loadMappingSchema = async () => {
                   <strong>{{ field.label }}</strong>
                   <div>
                     <el-button
-                      v-if="model.data.type === 'JDBCSource'"
                       link
                       type="primary"
                       @click="openTableBrowser(true, field)"
@@ -854,7 +875,8 @@ const loadMappingSchema = async () => {
         v-if="nodeGuide || fieldHelps.length"
         title="配置说明"
         :reset-key="model.id"
-        :open="model.data.type !== 'ConvertTransform' || !(model.data.options?.items?.length)"
+        :open="model.data.type !== 'JDBCSource'
+          && (model.data.type !== 'ConvertTransform' || !(model.data.options?.items?.length))"
       >
         <div class="node-guide">
           <template v-if="nodeGuide">
@@ -937,6 +959,33 @@ const loadMappingSchema = async () => {
 
 .inline-choice-form-item {
   margin-bottom: 14px;
+}
+
+.switch-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+
+  &__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+
+    strong {
+      color: var(--el-text-color-regular);
+      font-size: var(--el-font-size-base);
+      font-weight: 400;
+      line-height: 1.4;
+    }
+
+    :deep(.el-switch) {
+      flex: none;
+    }
+  }
 }
 
 .inline-choice-field {

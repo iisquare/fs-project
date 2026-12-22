@@ -73,7 +73,7 @@ public class KafkaSourceNode extends AbstractKafkaSource<DataStream<JsonNode>> {
             // Flink 2.x的新版Kafka连接器不再使用zookeeper配置
             System.out.println("[KafkaSourceNode] 忽略已废弃的zookeeper配置：" + zookeeper);
         }
-        DataStream<JsonNode> source = runner.stream()
+        DataStream<JsonNode> source = runner.environment()
                 .fromSource(builder.build(), WatermarkStrategy.noWatermarks(), getClass().getSimpleName())
                 .setParallelism(parallelism);
         return source;

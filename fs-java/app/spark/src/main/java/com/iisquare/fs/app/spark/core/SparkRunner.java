@@ -11,9 +11,11 @@ import org.apache.spark.sql.SparkSession;
 import org.apache.spark.sql.types.StructField;
 
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Iterator;
+import java.util.Set;
 
 public class SparkRunner extends DAGRunner {
 
@@ -56,8 +58,32 @@ public class SparkRunner extends DAGRunner {
         return Math.max(0, Math.min(limit, 1000));
     }
 
+    /**
+     * 本地调试不会经过 spark-submit 的 --jars 参数，必须把节点引用的作业 JAR
+     * 注册到 SparkContext。否则驱动侧虽能用 JarClassLoader 创建 Dataset 闭包，
+     * executor 的类加载器却看不到捕获类，反序列化时会残留 SerializedLambda。
+     */
+    private void addJars() {
+        JsonNode nodes = diagram.at("/nodes");
+        if (!nodes.isArray()) return;
+        Set<String> uris = new LinkedHashSet<>();
+        for (JsonNode node : nodes) {
+            if (!"Jar".equals(node.at("/type").asText())) continue;
+            String uri = DPUtil.trim(node.at("/options/jarURI").asText(""));
+            if (!DPUtil.empty(uri)) uris.add(uri);
+        }
+        for (String uri : uris) {
+            try {
+                session.sparkContext().addJar(uri);
+            } catch (Exception e) {
+                throw new IllegalStateException("加载作业JAR到Spark失败：" + uri, e);
+            }
+        }
+    }
+
     @Override
     public com.iisquare.fs.base.dag.core.DAGExecution execute() {
+        addJars();
         if ((isDebug() || diagram.has("debugLimit")) && diagram instanceof ObjectNode root) {
             JsonNode nodes = root.get("nodes");
             if (null != nodes && nodes.isArray()) {

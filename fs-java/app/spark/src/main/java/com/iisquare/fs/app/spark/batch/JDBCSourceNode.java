@@ -107,27 +107,25 @@ public class JDBCSourceNode extends AbstractJDBCSource<Dataset<Row>> {
                 }
                 cfg.put("roll", String.join(",", fields));
                 cfg.put("batchSize", String.valueOf(rollBatchSize));
-                String rollStartAfter = normalizeRollStartAfter(options.at("/rollStartAfter"), fields);
-                if (null != rollStartAfter) {
-                    cfg.put("rollStartAfter", rollStartAfter);
+                boolean rollStartEnabled = options.at("/rollStartEnabled").asBoolean(false);
+                if (rollStartEnabled) {
+                    cfg.put("rollStartAfter", normalizeRollStartAfter(options.at("/rollStartAfter"), fields));
                 }
             } else {
-                String partitionColumn = options.at("/partitionColumn").asText();
-                if (!DPUtil.empty(partitionColumn)) {
+                boolean partitionEnabled = options.at("/partitionEnabled").asBoolean(false);
+                if (partitionEnabled) {
+                    String partitionColumn = options.at("/partitionColumn").asText();
                     String lowerBound = options.at("/lowerBound").asText();
                     String upperBound = options.at("/upperBound").asText();
                     int numPartitions = options.at("/numPartitions").asInt(0);
-                    if (DPUtil.empty(lowerBound) || DPUtil.empty(upperBound) || numPartitions < 1) {
-                        throw new IllegalArgumentException("普通查询配置分区字段时，必须同时填写下界、上界和大于 0 的分区数");
+                    if (DPUtil.empty(partitionColumn) || DPUtil.empty(lowerBound)
+                            || DPUtil.empty(upperBound) || numPartitions < 1) {
+                        throw new IllegalArgumentException("普通查询开启分区读取时，必须完整填写分区字段、下界、上界和大于 0 的分区数");
                     }
                     cfg.put("partitionColumn", partitionColumn);
                     cfg.put("lowerBound", lowerBound);
                     cfg.put("upperBound", upperBound);
                     cfg.put("numPartitions", String.valueOf(numPartitions));
-                } else if (!DPUtil.empty(options.at("/lowerBound").asText(""))
-                        || !DPUtil.empty(options.at("/upperBound").asText(""))
-                        || options.at("/numPartitions").asInt(0) > 0) {
-                    throw new IllegalArgumentException("普通查询配置分区参数时，必须填写分区字段");
                 }
             }
             // setFetchSize(Integer.MIN_VALUE) -> ((com.mysql.jdbc.Statement) statement).enableStreamingResults()
@@ -140,14 +138,12 @@ public class JDBCSourceNode extends AbstractJDBCSource<Dataset<Row>> {
 
     /**
      * 起始位置以遍历字段名为键，按遍历字段顺序转换为游标值数组。
+     * null 和空字符串都是有效游标值，只有字段缺失或非标量结构才属于配置错误。
      */
     private String normalizeRollStartAfter(JsonNode start, String[] fields) {
-        if (null == start || start.isMissingNode() || start.isNull()) return null;
-        if (start.isTextual() && DPUtil.empty(start.asText())) return null;
-        if (!start.isObject()) {
+        if (null == start || start.isMissingNode() || start.isNull() || !start.isObject()) {
             throw new IllegalArgumentException("游标分页的起始位置必须按遍历字段填写为 JSON 对象，例如 {\"id\":100}");
         }
-        if (start.size() == 0) return null;
         Map<String, JsonNode> values = new LinkedHashMap<>();
         Iterator<Map.Entry<String, JsonNode>> iterator = start.fields();
         while (iterator.hasNext()) {
@@ -173,10 +169,14 @@ public class JDBCSourceNode extends AbstractJDBCSource<Dataset<Row>> {
         ArrayNode normalized = DPUtil.arrayNode();
         for (String field : fields) {
             JsonNode value = values.get(field);
-            if (null == value || value.isNull() || !value.isValueNode()) {
-                throw new IllegalArgumentException("游标分页的起始位置字段值不能为空：" + field);
+            if (null != value && !value.isNull() && !value.isValueNode()) {
+                throw new IllegalArgumentException("游标分页的起始位置字段值必须是标量或 null：" + field);
             }
-            normalized.add(value);
+            if (null == value || value.isNull()) {
+                normalized.addNull();
+            } else {
+                normalized.add(value);
+            }
         }
         return DPUtil.stringify(normalized);
     }

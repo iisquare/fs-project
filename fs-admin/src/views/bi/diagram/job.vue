@@ -89,13 +89,21 @@ const deploymentOverview = ref<any>({
   },
 })
 const rows = ref<any[]>([])
-const filters = ref(RouteUtil.query2filter(route, {
+const normalizeStates = (value: any): string[] => {
+  const values = Array.isArray(value) ? value : (value ? [value] : [])
+  return Array.from(new Set(values
+    .map((item: any) => String(item || '').trim())
+    .filter(Boolean)))
+}
+const initialFilters = RouteUtil.query2filter(route, {
   advanced: false,
   diagramId: undefined,
-  state: undefined,
+  state: [],
   engine: undefined,
   triggerType: undefined,
-}))
+})
+initialFilters.state = normalizeStates(initialFilters.state)
+const filters = ref(initialFilters)
 const pagination = ref(RouteUtil.pagination(filters.value))
 const selection = ref<any[]>([])
 const controlFilters = ref<any>({
@@ -199,6 +207,11 @@ const detailAlertTitle = computed(() => {
 })
 const detailAlertDescription = computed(() => {
   return detail.value.alarmText || '暂无状态说明'
+})
+const localWebUrl = computed(() => {
+  const result = detail.value.result
+  if (!result || typeof result !== 'object') return ''
+  return String(result.webUrl || result.webUI || '').trim()
 })
 const detailHasOutputs = computed(() => hasValue(detail.value.outputs))
 const detailHasResult = computed(() => hasValue(detail.value.result))
@@ -554,12 +567,13 @@ const applySummaryFilter = (card: any) => {
     failed: 'FAILED',
     cancelled: 'CANCELLED',
   }
-  filters.value.state = card.filter ?? stateMap[card.key]
+  const state = card.filter ?? stateMap[card.key]
+  filters.value.state = state ? [state] : []
   void loadJobs({ keepPage: false })
 }
 const resetSearch = () => {
   filterRef.value?.resetFields()
-  filters.value.state = undefined
+  filters.value.state = []
   filters.value.engine = undefined
   filters.value.diagramId = undefined
   filters.value.triggerType = undefined
@@ -1138,8 +1152,15 @@ onBeforeUnmount(() => {
         <el-button @click="resetSearch">重置</el-button>
       </form-search-item>
       <form-search-item label="运行状态" prop="state">
-        <el-select v-model="filters.state" clearable placeholder="全部状态">
-          <el-option label="活动作业（提交中/运行中/暂停）" value="ACTIVE" />
+        <el-select
+          v-model="filters.state"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          clearable
+          placeholder="全部状态"
+        >
+          <el-option label="活动作业（提交中/运行中/暂停/恢复中）" value="ACTIVE" />
           <el-option v-for="(value, key) in config.states" :key="key" :value="key" :label="value" />
         </el-select>
       </form-search-item>
@@ -1334,6 +1355,11 @@ onBeforeUnmount(() => {
               <el-descriptions-item label="状态同步">{{ detail.syncedTime ? DateUtil.format(detail.syncedTime) : '—' }}</el-descriptions-item>
               <el-descriptions-item label="远程标识" :span="2">
                 <span class="mono-text">{{ detail.jobId || '尚未获取' }}</span>
+              </el-descriptions-item>
+              <el-descriptions-item v-if="localWebUrl" :label="detail.engine === 'spark' ? 'Spark UI' : 'Web UI'" :span="2">
+                <button class="text-link" type="button" @click="openExternalLink(localWebUrl)">
+                  {{ localWebUrl }}
+                </button>
               </el-descriptions-item>
               <el-descriptions-item label="恢复来源">
                 {{ detail.parentJobId ? `运行 #${detail.parentJobId}` : '独立提交' }}

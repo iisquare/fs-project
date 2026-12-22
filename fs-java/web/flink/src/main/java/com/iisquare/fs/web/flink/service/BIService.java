@@ -15,7 +15,8 @@ import com.iisquare.fs.base.dag.core.DAGException;
 import com.iisquare.fs.base.dag.core.DAGNode;
 import com.iisquare.fs.base.dag.util.DAGUtil;
 import com.iisquare.fs.web.flink.client.FlinkClusterClient;
-import org.apache.flink.api.common.JobExecutionResult;
+import org.apache.flink.configuration.Configuration;
+import org.apache.flink.configuration.PipelineOptions;
 import org.apache.flink.core.execution.JobClient;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.slf4j.Logger;
@@ -25,8 +26,10 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 @Service
 public class BIService {
@@ -37,7 +40,8 @@ public class BIService {
     FlinkService flinkService;
     @Value("${flink.jobJar:}")
     private String jobJar;
-    private static Map<String, JobClient> clients = new ConcurrentHashMap<>();
+    private static final long FINISHED_CLIENT_RETENTION_MS = 10 * 60_000L;
+    private final Map<String, LocalJob> clients = new ConcurrentHashMap<>();
     static Map<String, Class<? extends DAGNode<?>>> node;
     static Map<String, Class<? extends DAGNode<?>>> batch;
     static Map<String, Class<? extends DAGNode<?>>> stream;
@@ -58,9 +62,10 @@ public class BIService {
     }
 
     public Map<String, Object> clients() {
+        evictExpiredClients();
         ObjectNode result = DPUtil.objectNode();
-        for (Map.Entry<String, JobClient> entry : clients.entrySet()) {
-            result.replace(entry.getKey(), FlinkUtil.client(entry.getValue()));
+        for (Map.Entry<String, LocalJob> entry : clients.entrySet()) {
+            result.replace(entry.getKey(), FlinkUtil.client(entry.getValue().client));
         }
         return ApiUtil.result(0, null, result);
     }
@@ -83,8 +88,12 @@ public class BIService {
             String savepointPath = diagram.at("/recovery/savepointPath").asText("");
             boolean allowNonRestoredState = diagram.at("/recovery/allowNonRestoredState")
                     .asBoolean(false);
+            List<String> nodeJars = FlinkClusterClient.nodeJarUris(diagram);
+            log.info("[flink-remote] submit diagram={} nodeJars={}",
+                    diagram.at("/id").asInt(), nodeJars.size());
             return FlinkClusterClient.submit(remote, jobName, arg,
-                    cluster.at("/resourceAmount").asInt(0), savepointPath, allowNonRestoredState);
+                    cluster.at("/resourceAmount").asInt(0), savepointPath,
+                    allowNonRestoredState, nodeJars);
         }
         String model = diagram.at("/model").asText("");
         if (!"batch".equals(model) && !"stream".equals(model)) {
@@ -94,10 +103,16 @@ public class BIService {
         nodes.putAll(node);
         nodes.putAll(batch);
         nodes.putAll(stream);
-        // 批处理与流处理共用 DataStream API，执行环境按处理模式选择
-        // 流作业的检查点、存储目录和取消策略属于单个作业，不能污染复用的执行环境。
-        StreamExecutionEnvironment environment = "stream".equals(model) || !DPUtil.empty(debugId)
-                ? flinkService.newEnvironment(model) : flinkService.environment(model);
+        // 批处理与流处理共用 DataStream API，运行模式由独立执行环境的 RuntimeExecutionMode 决定。
+        // 每个作业使用新环境，避免异步批任务共享转换图、检查点配置或运行状态。
+        Configuration configuration = FlinkCheckpointUtil.configuration(diagram);
+        List<String> nodeJars = FlinkClusterClient.nodeJarUris(diagram);
+        if (!nodeJars.isEmpty()) {
+            configuration.set(PipelineOptions.CLASSPATHS, nodeJars);
+            log.info("[flink-local] submit diagram={} nodeJars={}",
+                    diagram.at("/id").asInt(), nodeJars.size());
+        }
+        StreamExecutionEnvironment environment = flinkService.newEnvironment(model, configuration);
         FlinkCheckpointUtil.configure(environment, diagram);
         FlinkRunner runner = new FlinkRunner(
                 environment, diagram, nodes);
@@ -115,15 +130,20 @@ public class BIService {
             }
             runner.execute();
             String jobName = diagram.at("/name").asText(this.getClass().getSimpleName());
-            if ("batch".equals(model)) {
-                // 批处理同步执行，执行结束即完成
-                JobExecutionResult execute = runner.stream().execute(jobName);
-                return ApiUtil.result(0, null, execute.getJobID().toString());
-            }
-            JobClient client = runner.stream().executeAsync(jobName);
+            JobClient client = runner.environment().executeAsync(jobName);
             String jobId = client.getJobID().toString();
-            clients.put(jobId, client);
-            return ApiUtil.result(0, null, FlinkUtil.client(client));
+            clients.put(jobId, new LocalJob(client));
+            evictExpiredClients();
+            ObjectNode data = FlinkUtil.client(client);
+            data.put("state", "RUNNING");
+            data.put("jobId", jobId);
+            data.put("submissionId", jobId);
+            if ("batch".equals(model)) {
+                // 本地批处理也在后台运行，由作业监控通过 /bi/job/status 回收终态。
+                data.put("model", model);
+                data.put("asynchronous", true);
+            }
+            return ApiUtil.result(0, null, data);
         } catch (Exception e) {
             if (!DPUtil.empty(debugId)) {
                 DAGExecution execution = e instanceof DAGException dagException
@@ -183,33 +203,55 @@ public class BIService {
     }
 
     public Map<String, Object> jobStatus(JsonNode content, String jobId) {
-        if (!"remote".equals(content.at("/mode").asText("")) && clients.containsKey(jobId)) {
-            JobClient client = clients.get(jobId);
-            ObjectNode node = FlinkUtil.client(client);
-            if (client.getJobExecutionResult().isDone()) {
-                node.put("state", client.getJobExecutionResult().isCancelled() ? "CANCELED" : "FINISHED");
-                if (client.getJobExecutionResult().isCompletedExceptionally()) {
-                    node.put("state", "FAILED");
-                    try {
-                        client.getJobExecutionResult().get();
-                        node.put("exception", "作业执行异常");
-                    } catch (Exception e) {
-                        Throwable cause = e.getCause();
-                        node.put("exception", null == cause ? e.getMessage() : cause.getMessage());
+        if (!"remote".equals(content.at("/mode").asText(""))) {
+            evictExpiredClients();
+            LocalJob localJob = clients.get(jobId);
+            if (null != localJob) {
+                JobClient client = localJob.client;
+                ObjectNode node = FlinkUtil.client(client);
+                if (client.getJobExecutionResult().isDone()) {
+                    node.put("state", client.getJobExecutionResult().isCancelled() ? "CANCELED" : "FINISHED");
+                    if (client.getJobExecutionResult().isCompletedExceptionally()) {
+                        node.put("state", "FAILED");
+                        try {
+                            client.getJobExecutionResult().get();
+                            node.put("exception", "作业执行异常");
+                        } catch (Exception e) {
+                            Throwable cause = e.getCause();
+                            node.put("exception", null == cause ? e.getMessage() : cause.getMessage());
+                        }
                     }
+                } else {
+                    node.put("state", "RUNNING");
                 }
-            } else {
-                node.put("state", "RUNNING");
+                return ApiUtil.result(0, null, node);
             }
-            return ApiUtil.result(0, null, node);
+            ObjectNode missing = DPUtil.objectNode();
+            missing.put("JobId", jobId);
+            missing.put("jobId", jobId);
+            missing.put("submissionId", jobId);
+            missing.put("state", "NOT_FOUND");
+            missing.put("message", "本地作业不存在或计算服务已重启");
+            return ApiUtil.result(0, null, missing);
         }
         return FlinkClusterClient.status(content, jobId);
     }
 
     public Map<String, Object> jobCancel(JsonNode content, String jobId) {
-        if (!"remote".equals(content.at("/mode").asText("")) && clients.containsKey(jobId)) {
-            clients.get(jobId).cancel();
-            return ApiUtil.result(0, null, true);
+        LocalJob localJob = clients.get(jobId);
+        if (!"remote".equals(content.at("/mode").asText("")) && null != localJob) {
+            try {
+                localJob.client.cancel().get(30, TimeUnit.SECONDS);
+                return ApiUtil.result(0, null, true);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return ApiUtil.result(2019, "取消本地 Flink 作业被中断", jobId);
+            } catch (Exception e) {
+                Throwable cause = null == e.getCause() ? e : e.getCause();
+                String message = DPUtil.empty(cause.getMessage())
+                        ? cause.getClass().getSimpleName() : cause.getMessage();
+                return ApiUtil.result(2019, "取消本地 Flink 作业失败", message);
+            }
         }
         return FlinkClusterClient.cancel(content, jobId);
     }
@@ -221,6 +263,28 @@ public class BIService {
                     "本地 Flink 作业暂不支持在线读取日志，请查看 fs-flink-service 运行日志", jobId);
         }
         return FlinkClusterClient.jobLog(content, jobId, logType, byteLength);
+    }
+
+    private void evictExpiredClients() {
+        long now = System.currentTimeMillis();
+        for (Map.Entry<String, LocalJob> entry : clients.entrySet()) {
+            if (entry.getValue().expired(now)) clients.remove(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static final class LocalJob {
+        private final JobClient client;
+        private volatile long finishedTime;
+
+        private LocalJob(JobClient client) {
+            this.client = client;
+            client.getJobExecutionResult().whenComplete((result, error) ->
+                    finishedTime = System.currentTimeMillis());
+        }
+
+        private boolean expired(long now) {
+            return finishedTime > 0 && now - finishedTime > FINISHED_CLIENT_RETENTION_MS;
+        }
     }
 
 }

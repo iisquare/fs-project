@@ -21,7 +21,7 @@ INSERT INTO `fs_member_application` VALUES (305,'kg','知识图谱','layout.know
 INSERT INTO `fs_member_application` VALUES (306,'auth','鉴权中心','Promotion','/auth/index/index','',0,2,'资源权限、数据权限、授权日志',1742262571109,1,1744774472388,1);
 INSERT INTO `fs_member_application` VALUES (307,'worker','消息队列','','','',0,1,'',1788918645617,1,1788918645617,1);
 INSERT INTO `fs_member_application` VALUES (308,'agent','智能体','ai.robot','/agent/index/index','',100,1,'智能体应用、模型对话、知识库、插件管理',1789300000000,1,1789300000000,1);
-INSERT INTO `fs_member_application` VALUES (309,'siteBackend','网站资产','OfficeBuilding','/siteBackend/asset/site','',10,1,'网站入口、子目录站点与黑白名单统一管理',1794195502000,1,1794195502000,1);
+INSERT INTO `fs_member_application` VALUES (309,'siteBackend','网站资产','OfficeBuilding','/siteBackend/index/index','',10,1,'网站入口、子目录站点与黑白名单统一管理',1794195502000,1,1794195502000,1);
 INSERT INTO `fs_member_menu` VALUES (3,'仪表盘','后台管理:仪表盘',1,0,'Briefcase','/dashboard','',0,1,'',1584599943309,1,1735873792352,1);
 INSERT INTO `fs_member_menu` VALUES (4,'工作台','后台管理:仪表盘:工作台',1,3,'','/dashboard/workplace','',0,1,'',1584600104943,1,1735875975648,1);
 INSERT INTO `fs_member_menu` VALUES (6,'用户管理','用户中心:用户管理',2,0,'User','/member/user','',0,1,'',1584600290726,1,1736987371703,1);
@@ -615,3 +615,4 @@ INSERT INTO `fs_member_resource` VALUES (503,'删除','网站资产:地域管理
 INSERT INTO `fs_member_resource` VALUES (508,'页面解析','数据采集:调试工具:页面解析',26,510,'spider','tool','parse',0,1,'允许调用 Spider 页面解析调试接口',1797835061000,0,1797835798000,0);
 INSERT INTO `fs_member_resource` VALUES (509,'运行状态','数据采集:调试工具:运行状态',26,510,'spider','tool','state',1,1,'允许查看 Spider 运行节点状态',1797835061000,0,1797835798000,0);
 INSERT INTO `fs_member_resource` VALUES (510,'调试工具','数据采集:调试工具',26,0,'spider','tool','',0,1,'Spider 页面解析与运行状态调试权限',1797835061000,0,1797835061000,0);
+INSERT INTO `fs_member_resource` VALUES (511,'重启本地Spark','商业智能:维护:重启本地Spark',31,334,'bi','maintain','restart',0,1,'允许在BI运行状态维护页重启本地内嵌SparkContext',1797928582214,0,1797928582214,0);

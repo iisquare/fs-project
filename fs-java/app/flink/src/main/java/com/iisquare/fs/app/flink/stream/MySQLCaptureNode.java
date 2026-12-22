@@ -64,7 +64,7 @@ public class MySQLCaptureNode extends AbstractCDCSource<DataStream<String>> {
         if (null != startup) builder.startupOptions(startup);
         builder.jdbcProperties(CDCSupport.properties(options, "jdbcProperties"));
         builder.debeziumProperties(CDCSupport.properties(options, "debeziumProperties"));
-        DataStream<String> source = runner(FlinkRunner.class).stream()
+        DataStream<String> source = runner(FlinkRunner.class).environment()
                 .fromSource(builder.build(), WatermarkStrategy.noWatermarks(), getClass().getSimpleName()).setParallelism(parallelism);
         return source;
     }

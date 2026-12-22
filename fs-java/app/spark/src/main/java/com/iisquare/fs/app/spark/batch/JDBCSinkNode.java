@@ -33,6 +33,7 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
     private List<String> keyFields = new ArrayList<>();
     private Set<String> excludeUpdates = new HashSet<>();
     private int batchSize;
+    private boolean transaction;
 
     @Override
     public DAGType<Void> outputType() {
@@ -51,6 +52,7 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         keyFields = fields(options.at("/keyFields").asText(""));
         excludeUpdates = new LinkedHashSet<>(fields(options.at("/updateExclude").asText("")));
         batchSize = Math.max(1, options.at("/batchSize").asInt(500));
+        transaction = options.at("/transaction").asBoolean(false);
         if (DPUtil.empty(url) || DPUtil.empty(table)) return false;
         if (!table.matches("[A-Za-z0-9_.]+")) return false;
         return Arrays.asList("append", "overwrite", "upsert").contains(mode);
@@ -125,7 +127,7 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
         }
         try (Connection connection = DriverManager.getConnection(url, username, password);
              PreparedStatement statement = connection.prepareStatement(sql)) {
-            connection.setAutoCommit(false);
+            connection.setAutoCommit(!transaction);
             try {
                 int count = 0;
                 Iterator<Row> iterator = dataset.toLocalIterator();
@@ -138,9 +140,9 @@ public class JDBCSinkNode extends AbstractJDBCSink<Void> {
                     if (++count % batchSize == 0) statement.executeBatch();
                 }
                 statement.executeBatch();
-                connection.commit();
+                if (transaction) connection.commit();
             } catch (Exception e) {
-                connection.rollback();
+                if (transaction) connection.rollback();
                 throw e;
             }
         }

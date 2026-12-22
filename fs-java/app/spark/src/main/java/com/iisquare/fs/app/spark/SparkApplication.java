@@ -22,14 +22,14 @@ public class SparkApplication {
     }
 
     /**
-     * 本地调试执行，默认限制 200 行；limit=0 表示不限制。
+     * 从本地 file:// 导出文件调试执行，默认限制 200 行；limit=0 表示不限制。
      */
     public static void debug(String uri) throws Exception {
         debug(uri, 200);
     }
 
     /**
-     * 本地调试执行；limit=0 表示不限制，正数最大限制 1000 行。
+     * 从本地 file:// 导出文件调试执行；limit=0 表示不限制，正数最大限制 1000 行。
      */
     public static void debug(String uri, int limit) throws Exception {
         execute(uri, Math.max(0, limit));

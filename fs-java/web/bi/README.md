@@ -170,6 +170,16 @@ Spark（命令行提交）：
 编排流程的 Base64 快照或 `diagramUrl`，由 `FlinkApplication` / `SparkApplication` 的
 `main` 载入执行。
 
+固定作业 JAR 只提供计算引擎入口，不需要把节点 JAR 合并进去。每次提交会从当前
+编排的 `Jar` 节点提取非空 `options.jarURI`，去重后作为本次作业依赖分发：
+
+- Spark：由 `SparkRunner.addJars` 注册到本次 SparkContext，Executor 通过用户代码类路径加载；
+- Flink 命令行：为每个节点 JAR 追加 `-C <url>`；
+- Flink REST：在本次 `/jars/{id}/run` 请求的 `flinkConfiguration.pipeline.classpaths`
+  中提交节点 JAR，不修改上传的固定 `flink.jobJar`。
+
+远程计算节点必须能够访问节点 JAR 地址。`jarURI` 为空的本机 classpath 模式不参与远程分发。
+
 Spark 命令行提交可配置 `deployMode`：
 
 - `client`：Driver 运行在提交作业的 `web:spark` 主机，服务主机必须能被 Worker 访问；
@@ -223,7 +233,8 @@ Flink 节点调试会执行到目标节点，并通过 Flink Collect Sink 返回
 
 `JDBCSource` 在 Spark 下支持两种读取模式：
 
-- 普通查询：使用 Spark 原生 `jdbc`，可配置分区字段和分区数并行读取。
+- 普通查询：使用 Spark 原生 `jdbc`。分区读取由 `partitionEnabled` 显式控制，默认关闭；
+  关闭时可保留分区配置但不传给 Spark，开启后才会校验并应用分区字段、上下界和分区数。
 - 游标分页：使用项目内置的 `jdbc-roll`，按遍历字段排序并逐页读取。适合大表、
   单次结果集过大或长查询容易超时的场景。
 
@@ -232,11 +243,17 @@ Flink 节点调试会执行到目标节点，并通过 Flink Collect Sink 返回
 默认每页读取 1000 条。多配置遍历在多组参数分别生成查询后，仍可对每次查询使用游标分页。
 字符串参数在 SQL 中需要自行保留引号，例如 `tenant_id = '#{tenantId}'`。
 
-游标分页支持可选的 `rollStartAfter` 起始位置，用于传入上次处理到的遍历字段值并增量续跑。
-该位置按遍历字段顺序比较，只读取严格位于其后的记录，不会再次读取游标所指的那一行。
-单字段可配置 `{"id":100}`；复合游标必须为每个遍历字段提供非空值，例如
-`{"tenant_id":"A","id":100}`。各值可使用上游参数，例如 `{"id":"#{lastId}"}`；
-留空时从查询结果的第一条记录开始。
+设计器通过表结构接口读取主键元数据。通过“获取表名”生成查询且遍历字段为空时，会自动填入
+该表主键；联合主键按主键序号组合。手工 SQL 或主键不可知的视图仍需手动填写遍历字段。
+
+游标分页的起始位置由 `rollStartEnabled` 显式控制，默认关闭并从查询结果头部开始读取。
+开启后通过 `rollStartAfter` 传入上次处理到的遍历字段值并增量续跑；该位置按遍历字段顺序比较，
+只读取严格位于其后的记录，不会再次读取游标所指的那一行。单字段可配置 `{"id":100}`；
+复合游标必须为每个遍历字段提供值，例如 `{"tenant_id":"A","id":100}`。字段值允许为 `null`
+（数据库 `NULL`）或空字符串 `""`，各值也可使用上游参数，例如 `{"id":"#{lastId}"}`。
+
+为保证跨数据库语义一致，游标排序统一把 `NULL` 视为最小值并排在非空值之前；空字符串仍按普通
+字符串参与比较。分页过程中读取到 `NULL` 字段时也会生成对应的 `IS NULL` / `IS NOT NULL` 条件。
 
 ### 数据写入节点
 
@@ -249,6 +266,14 @@ Flink 节点调试会执行到目标节点，并通过 Flink Collect Sink 返回
 - Flink 流批共用 DataStream 写入节点，连接器内按节点批大小缓冲后提交；JDBC 支持
   append/overwrite/upsert，MongoDB 支持 insert/replace/update，Neo4j 与本体写入
   继续使用 `$rows` 执行 Cypher。
+- JDBC 写入新增 `transaction` 开关，默认 `false`。Spark `upsert` 关闭时按 `batchSize`
+  自动提交，开启后整个 upsert 批次使用同一显式事务；Flink JDBC 关闭时每个批次自动提交，
+  开启后每个批次在同一事务中提交或回滚。Spark 原生 `append/overwrite` 仍由 Spark 按
+  分区提交，不做全局事务包装。Flink `overwrite` 的清理动作会先提交，后续批次失败时
+  可能存在空表或部分数据，需要原子覆盖时应结合数据库自身能力处理。
+- 所有数据写入节点的参数区均展示“启用显式事务”：MongoDB Bulk、Elasticsearch Bulk、HTTP 和
+  控制台写入固定关闭并禁用；Neo4j/本体写入的每个 `UNWIND` 批次本身是自动提交事务，跨批次
+  事务开关同样禁用；Kafka 事务由 Flink 投递语义（`EXACTLY_ONCE` + 检查点）控制。
 - 外部存储写入采用至少一次语义；需要任务恢复后避免重复数据时，应使用数据库 upsert、
   MongoDB 主键替换、Neo4j MERGE 或 Kafka Exactly-Once 等幂等写入配置。
 
@@ -374,6 +399,34 @@ fs:
 `DAGSink`。设计器会从 JAR 读取输入/输出类型，并将插件包装为
 `Jar` 节点；拖入画布后按正常节点方式连接上下游即可执行。
 
+#### JAR 版本加载与生效
+
+节点 JAR 由 `JarClassLoader` 加载。该加载器对插件自有类采用受控 child-first，
+上传 JAR 中的同名类优先于宿主基础环境中的旧版本；JDK、DAG 框架、Spark/Flink API、
+Jackson、日志等共享类型仍委托父加载器，确保跨插件边界 API 类型一致。
+
+| 执行方式 | 本次作业如何获得节点 JAR | 更新同名类后的生效方式 |
+| --- | --- | --- |
+| 本地 Flink | 将节点 JAR URL 写入本作业环境的 `pipeline.classpaths`，本地 TaskExecutor 用户代码类加载器可直接加载 | 重新提交新作业即可，无需重启 `web:flink` |
+| 远程 Flink | 命令行使用 `-C`，REST 使用 `flinkConfiguration.pipeline.classpaths` | 重新提交新作业即可，无需重启计算服务 |
+| 远程 Spark | 每次提交启动独立应用，由 `addJars` 分发节点 JAR | 重新提交新作业即可，无需重启 `web:spark` |
+| 本地 Spark | `JarNode` 加载驱动侧类，`addJars` 注册到常驻 SparkContext/Executor | 替换同名作业类后在“运行状态”页重启本地 SparkContext，并重新提交 |
+
+本地 Spark 复用常驻 SparkContext，已经加载的同名类不能由新增 `URLClassLoader` 卸载。
+上传不同类名的新节点无需重启；已有同名节点必须重建 SparkContext。重建入口位于
+“BI 运行状态维护”页，只影响当前 `web:spark` 的内嵌 SparkContext：
+
+- 需要独立的 `bi:maintain:restart` 权限，前端按钮隐藏与后端接口校验同时生效；
+- 前端接口为 `POST /bi/maintain/spark/restart`，BI 服务再通过签名 RPC 调用计算服务；
+- 请求必须携带 `confirm=RESTART`，防止误触；
+- 存在运行中的本地批处理、流查询或其他 Spark 请求时拒绝重启，不自动中断作业；
+- 远程 Spark 集群提交不经过本地 SparkContext，不受该操作影响；
+- 重建会释放上传节点 JAR 对应的类加载器，但 Metaspace 回收由 JVM GC 决定。若节点类已被打进
+  `web:spark` 应用自身 classpath，仍需重启 `web:spark` 进程。
+
+各模式都不会热替换正在运行的作业：旧作业继续使用启动时的版本，新版本只对之后启动的
+调试或新提交作业生效。同一个运行中作业也不能同时加载两个同名的不同 JAR 版本。
+
 调试执行时，BI 服务会按节点配置的 `jarId` 向文件服务换取带签名的临时下载地址，
 并只覆盖本次调试执行配置中的 `jarURI`，不会改写流程配置或作业快照。临时地址默认
 有效 6 小时，可通过 `fs.bi.jar.debug-expire` 调整，单位毫秒。
@@ -432,32 +485,6 @@ fs:
       max-size: 104857600
       runtime-expire: 21600000
 ```
-
-### Spider 官方站点清洗
-
-`ext:spark` 提供两个批处理节点。官方站点清洗不再作为内置数据加工组件，
-而是通过画布中的“JAR作业”节点加载：
-
-1. 构建 `ext:spark` 的 JAR。
-2. 拖入“JAR作业”节点，在右侧属性中上传 JAR。
-3. 在 JAR 作业中选择 `OfficialSiteCleanTransform`，按
-   `MongoSource(fs_spider_index) → 官方站点清洗 → 数据库写入` 连线执行。
-4. 在通用“数据库写入”节点中选择 `fs_site` 所在的数据源，配置：
-   `table=fs_site_entry`、`mode=upsert`、`keyFields=domain,path`、
-   `updateExclude=created_time`。
-
-- `OfficialSiteCleanTransform`：识别科技、工信、发改、人社等政府官方渠道，
-  生成站点名称、域名、子目录、入口地址和类别，并按一级目录聚合入口。
-- 清洗 Transform 直接输出 `fs_site_entry` 的目标字段；通用 JDBC Sink
-  按 `domain + path` 执行 upsert。Spider 同步不经过 Spark，
-  而是在“网站资产”页面或 `/siteBackend/sync/spider` 接口中由 `site.backend`
-  通过 `SpiderRpc` 直接完成；可选择同步后立即启动采集作业。
-
-“写入网站入口”已完全移除，站点清洗入库统一使用通用“数据库写入”节点。
-JAR 详情会展示原始文件名、JAR 标识、
-SHA-256、上传时间、大小和作业节点数量，支持按内容区分重复上传的版本并删除历史 JAR。
-
-`site.backend` 建表、菜单、权限和运行配置见 `docs/fs_project_site_backend.sql`。
 
 集群配置：
 

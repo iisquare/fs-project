@@ -147,6 +147,10 @@ watch(() => model.value, normalize, { immediate: true, flush: 'sync' })
     <el-form-item label="包装字段">
       <el-input v-model="model.payloadField" placeholder="留空时直接使用记录/数组作为 JSON 请求体" />
     </el-form-item>
+    <el-form-item label="启用显式事务">
+      <el-switch :model-value="false" disabled />
+      <div class="http-hint">HTTP 写入不支持数据库事务。</div>
+    </el-form-item>
     <div class="http-hint">
       上游记录会替换为 JSON 请求体；<template v-if="model.payloadField">请求体为
         <code>{ "{{ model.payloadField }}": 记录或数组 }</code>。

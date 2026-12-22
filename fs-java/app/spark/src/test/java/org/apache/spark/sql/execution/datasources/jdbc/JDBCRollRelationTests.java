@@ -35,6 +35,10 @@ public class JDBCRollRelationTests {
             statement.execute("drop table if exists orders");
             statement.execute("create table orders (tenant varchar(10), id int, name varchar(20), primary key (tenant, id))");
             statement.execute("insert into orders values ('A', 1, 'a1'), ('A', 2, 'a2'), ('B', 2, 'b1')");
+            statement.execute("drop table if exists cursor_values");
+            statement.execute("create table cursor_values (tenant varchar(10), id varchar(10), name varchar(20))");
+            statement.execute("insert into cursor_values values " +
+                    "(null, '', 'n0'), (null, 'a', 'na'), ('', '', 'e0'), ('', 'b', 'eb'), ('A', '', 'a0')");
         }
     }
 
@@ -92,5 +96,29 @@ public class JDBCRollRelationTests {
                 .map(row -> row.getString(2))
                 .collect(Collectors.toList());
         assertEquals(List.of("a2", "b1"), names);
+    }
+
+    @Test
+    public void compositeRollSupportsNullAndEmptyStringCursors() {
+        Map<String, String> options = new LinkedHashMap<>();
+        options.put("url", URL);
+        options.put("driver", "org.h2.Driver");
+        options.put("user", "sa");
+        options.put("password", "");
+        options.put("query", "select tenant, id, name from cursor_values");
+        options.put("roll", "tenant,id");
+        options.put("batchSize", "1");
+        options.put("rollStartAfter", "[null,\"\"]");
+
+        Dataset<Row> dataset = session.read()
+                .format(JDBCRollRelationProvider.class.getName())
+                .options(options)
+                .load();
+        List<String> names = dataset
+                .collectAsList()
+                .stream()
+                .map(row -> row.getString(2))
+                .collect(Collectors.toList());
+        assertEquals(List.of("na", "e0", "eb", "a0"), names);
     }
 }

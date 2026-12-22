@@ -223,6 +223,32 @@ public abstract class DAGRunner implements Serializable {
     }
 
     /**
+     * 调试只依赖目标节点及其上游，不能因为后续节点未配置或存在非法分支而阻断。
+     * 保留原图中的节点声明顺序，使拓扑排序和上游输入顺序与完整执行一致。
+     */
+    private Map<String, DAGNode<?>> debugNodes(Map<String, DAGNode<?>> nodes) {
+        DAGNode<?> target = nodes.get(debugId);
+        if (null == target) {
+            throw new DAGException("调试目标节点不存在：" + debugId);
+        }
+        Set<String> required = new HashSet<>();
+        Deque<DAGNode<?>> pending = new ArrayDeque<>();
+        pending.add(target);
+        while (!pending.isEmpty()) {
+            DAGNode<?> node = pending.poll();
+            if (!required.add(node.getId())) continue;
+            for (DAGNode<?> source : node.getSources()) {
+                if (nodes.containsKey(source.getId())) pending.add(source);
+            }
+        }
+        Map<String, DAGNode<?>> result = new LinkedHashMap<>();
+        for (Map.Entry<String, DAGNode<?>> entry : nodes.entrySet()) {
+            if (required.contains(entry.getKey())) result.put(entry.getKey(), entry.getValue());
+        }
+        return result;
+    }
+
+    /**
      * 将节点输出转换为JSON，子类可覆写以支持引擎特有的数据集预览
      */
     protected JsonNode describe(DAGNode<?> node) {
@@ -344,10 +370,10 @@ public abstract class DAGRunner implements Serializable {
         Map<String, DAGNode<?>> items = items(diagram.at("/nodes"));
         JsonNode edges = edges(diagram.at("/nodes"), diagram.at("/edges"));
         Map<String, DAGNode<?>> nodes = relations(items, edges);
-        validate(nodes);
-        if (isDebug() && !nodes.containsKey(debugId)) {
-            throw new DAGException("调试目标节点不存在：" + debugId);
+        if (isDebug()) {
+            nodes = debugNodes(nodes);
         }
+        validate(nodes);
         List<DAGNode<?>> order = topological(nodes);
         configure(nodes);
         DAGExecution execution = new DAGExecution();

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.iisquare.fs.base.core.util.ApiUtil;
 import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.web.core.rbac.PermitControllerBase;
+import com.iisquare.fs.web.core.rbac.PermitRpc;
 import com.iisquare.fs.web.spark.service.BIService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -76,6 +77,15 @@ public class BIController extends PermitControllerBase {
         String logType = DPUtil.parseString(param.get("logType"));
         Integer byteLength = DPUtil.parseInt(param.get("byteLength"));
         return ApiUtil.echoResult(biService.jobLog(content, jobId, logType, byteLength));
+    }
+
+    /**
+     * 仅允许 BI 服务通过签名 RPC 调用，不直接暴露为前端接口。
+     */
+    @PostMapping("/runtime/restart")
+    @PermitRpc
+    public String restartRuntimeAction() {
+        return ApiUtil.echoResult(biService.restartLocalRuntime());
     }
 
 }

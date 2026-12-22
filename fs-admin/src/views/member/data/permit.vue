@@ -111,6 +111,10 @@ const dataSelected: any = ref()
 const fields = computed(() => {
   return dataSelected.value?.fields || []
 })
+const filterVariables = [
+  { label: '用户主键', value: 'USER_ID' },
+  { label: '用户名称', value: 'USER_NAME' },
+]
 </script>
 
 <template>
@@ -178,7 +182,7 @@ const fields = computed(() => {
       <el-descriptions-item label="描述" :span="3">{{ form.description }}</el-descriptions-item>
     </el-descriptions>
     <el-divider content-position="left">行权限</el-divider>
-    <DataFilter v-model:="form.filters" :fields="fields" />
+    <DataFilter v-model:="form.filters" :fields="fields" :variables="filterVariables" />
     <el-divider content-position="left">列权限</el-divider>
     <DataFieldCheckbox v-model="form.fields" :fields="fields" />
   </el-drawer>
@@ -222,7 +226,7 @@ const fields = computed(() => {
       </el-row>
     </el-form>
     <el-divider content-position="left">行权限</el-divider>
-    <DataFilter v-model:="form.filters" :fields="fields" editable />
+    <DataFilter v-model:="form.filters" :fields="fields" :variables="filterVariables" editable />
     <el-divider content-position="left">列权限</el-divider>
     <DataFieldCheckbox v-model="form.fields" :fields="fields" editable />
   </el-drawer>

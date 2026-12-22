@@ -1,16 +1,18 @@
 <script setup lang="ts">
 /**
- * Trino 运行状态维护
+ * BI 运行状态维护
  *
- * 左侧维护项导航，右侧展示当前维护任务的执行面板。
+ * 左侧统一选择维护项：Trino 任务通过 SSE 展示，SparkContext 重启使用独立操作面板。
  */
+import { markRaw } from 'vue'
 import MaintainApi from '@/api/bi/MaintainApi';
 import FormMaintainBox from '@/components/Form/FormMaintainBox.vue';
+import SparkRuntimeMaintenance from '@/views/bi/components/SparkRuntimeMaintenance.vue';
 
 const items = [
   {
     key: 'catalog',
-    title: '目录重载',
+    title: 'Trino 目录重载',
     description: '重新加载 Trino 目录，清理并重建内置目录和数据源目录。',
     api: MaintainApi.catalog,
     params: () => ({}),
@@ -22,6 +24,12 @@ const items = [
     api: MaintainApi.dataset,
     params: () => ({}),
   },
+  {
+    key: 'spark',
+    title: 'Spark 运行时',
+    description: '手动重建本地 SparkContext，释放已加载的节点 JAR 和类缓存。',
+    component: markRaw(SparkRuntimeMaintenance),
+  }
 ]
 </script>
 
@@ -29,11 +37,11 @@ const items = [
   <el-card shadow="never">
     <template #header>
       <div class="maintain-header">
-        <span>Trino 运行状态维护</span>
-        <span class="maintain-tip">选择左侧维护项执行，执行过程会以 SSE 方式实时展示。</span>
+        <span>BI 运行状态维护</span>
+        <span class="maintain-tip">从左侧选择维护项，右侧执行对应操作。</span>
       </div>
     </template>
-    <FormMaintainBox :items="items" height="320px" />
+    <FormMaintainBox :items="items" height="360px" />
   </el-card>
 </template>
 

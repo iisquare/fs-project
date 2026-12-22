@@ -18,7 +18,7 @@ const props = withDefaults(defineProps<{
   sqlMode: false,
 })
 const emit = defineEmits<{
-  select: [table: any, action: 'name' | 'query']
+  select: [table: any, action: 'name' | 'query', context?: { primaryKeys: string[] }]
 }>()
 
 const keyword = ref('')
@@ -28,6 +28,7 @@ const message = ref('')
 const tables = ref<any[]>([])
 const selected = ref<any>(null)
 const columns = ref<any[]>([])
+const primaryKeys = ref<string[]>([])
 const truncated = ref(false)
 const resourceType = ref('TABLE')
 const resourceLabel = ref('表')
@@ -53,6 +54,9 @@ const tablePath = (table: any) => {
 }
 
 const resourceKey = (table: any) => tablePath(table) || table?.qualifiedName || table?.name || ''
+const isPrimaryKey = (column: any) =>
+  column?.primaryKey === true
+  || primaryKeys.value.some(name => name.toLowerCase() === String(column?.name ?? '').toLowerCase())
 
 const resourceTypeLabel = (type: any) => {
   const labels: Record<string, string> = {
@@ -98,12 +102,14 @@ const loadColumns = async (table: any) => {
   selected.value = table
   if (!supportsColumns.value) {
     columns.value = []
+    primaryKeys.value = []
     message.value = ''
     return
   }
   columnsLoading.value = true
   message.value = ''
   columns.value = []
+  primaryKeys.value = []
   try {
     const result: any = await DiagramApi.columns({
       datasourceId: Number(props.datasourceId),
@@ -111,6 +117,9 @@ const loadColumns = async (table: any) => {
     }, { success: false })
     const data = ApiUtil.data(result) ?? {}
     columns.value = Array.isArray(data.columns) ? data.columns : []
+    primaryKeys.value = Array.isArray(data.primaryKeys)
+      ? data.primaryKeys.map((name: any) => String(name)).filter(Boolean)
+      : columns.value.filter((column: any) => column.primaryKey === true).map((column: any) => column.name)
   } catch (error: any) {
     message.value = ApiUtil.message(error) || '读取表结构失败'
   } finally {
@@ -130,6 +139,7 @@ const loadTables = async () => {
   tables.value = []
   selected.value = null
   columns.value = []
+  primaryKeys.value = []
   try {
     const result: any = await DiagramApi.tables({
       datasourceId: Number(props.datasourceId),
@@ -170,7 +180,7 @@ const useTable = (action: 'name' | 'query') => {
     ElMessage.warning(`请先选择一个${resourceLabel.value}`)
     return
   }
-  emit('select', selected.value, action)
+  emit('select', selected.value, action, { primaryKeys: [...primaryKeys.value] })
 }
 
 watch(visible, (value) => {
@@ -272,7 +282,9 @@ watch(visible, (value) => {
             </strong>
             <span v-if="selected" class="table-browser__detail-type">{{ selectedTypeLabel }}</span>
             <small v-if="supportsColumns">
-              {{ selected ? `${columns.length} 个字段` : `选择左侧${resourceLabel}查看字段` }}
+              {{ selected
+                ? `${columns.length} 个字段${primaryKeys.length ? ` · 主键 ${primaryKeys.join('、')}` : ''}`
+                : `选择左侧${resourceLabel}查看字段` }}
             </small>
             <small v-else>
               {{ selected ? '当前资源类型不提供字段结构预览' : `选择左侧${resourceLabel}查看层级信息` }}
@@ -306,7 +318,14 @@ watch(visible, (value) => {
             empty-text="暂无字段"
           >
             <el-table-column prop="index" label="#" width="48" align="center" />
-            <el-table-column prop="name" label="字段名" min-width="160" show-overflow-tooltip />
+            <el-table-column prop="name" label="字段名" min-width="180">
+              <template #default="{ row }">
+                <span class="table-browser__column-name" :title="row.name">
+                  <span>{{ row.name }}</span>
+                  <el-tag v-if="isPrimaryKey(row)" size="small" type="warning" effect="plain">主键</el-tag>
+                </span>
+              </template>
+            </el-table-column>
             <el-table-column prop="type" label="类型" width="130" show-overflow-tooltip />
             <el-table-column label="可空" width="64" align="center">
               <template #default="{ row }">{{ row.nullable ? '是' : '否' }}</template>
@@ -368,6 +387,27 @@ watch(visible, (value) => {
     :deep(.el-input__wrapper) {
       background: var(--el-fill-color-extra-light);
       box-shadow: 0 0 0 1px var(--el-border-color-lighter) inset;
+    }
+  }
+
+  &__column-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+
+    > span:first-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    :deep(.el-tag) {
+      flex: none;
+      height: 18px;
+      padding: 0 4px;
+      font-size: 10px;
     }
   }
 

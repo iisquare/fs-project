@@ -2,33 +2,31 @@ package com.iisquare.fs.ext.spark;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.iisquare.fs.app.spark.core.SparkTypes;
-import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.base.dag.core.DAGTransform;
 import com.iisquare.fs.base.dag.core.DAGType;
-import org.apache.spark.sql.Column;
+import org.apache.spark.api.java.function.FlatMapFunction;
+import org.apache.spark.api.java.function.MapFunction;
+import org.apache.spark.api.java.function.MapGroupsFunction;
 import org.apache.spark.sql.Dataset;
+import org.apache.spark.sql.Encoders;
+import org.apache.spark.sql.KeyValueGroupedDataset;
 import org.apache.spark.sql.Row;
+import org.apache.spark.sql.types.StructType;
 
+import java.io.Serializable;
 import java.util.Arrays;
+import java.util.Collections;
 
-import static org.apache.spark.sql.functions.*;
+import static com.iisquare.fs.ext.spark.SiteEntryTransformSupport.*;
 
 /**
- * 从采集索引中清洗科技、工信、发改、人社等官方渠道。
+ * 清洗全部政府官网。
  *
- * 输入：MongoSource(collection=fs_spider_index) 或任意包含 url/title 字段的 Dataset。
- * 输出：与 fs_site_entry 对应的清洗字段，可直接连接通用 JDBC 写入节点。
+ * <p>输入为 MongoSource(collection=fs_spider_index) 或任意包含 url/title 的 Dataset。
+ * 只要域名属于 gov.cn 或 gov.com.cn 即输出，不再要求命中特定归口关键词。
+ * 全部解析和聚合均在 Java map / mapGroups 中完成，不使用 Spark SQL 表达式。</p>
  */
 public class OfficialSiteCleanTransformNode extends DAGTransform<Dataset<Row>> {
-
-    private static final String SCIENCE =
-            "most\\.gov\\.cn|(^|\\.)kjt\\.|(^|\\.)kjj\\.|(^|\\.)kjw\\.|科技|科学技术|科技创新";
-    private static final String INDUSTRY =
-            "miit\\.gov\\.cn|工业和信息化|工信";
-    private static final String DEVELOPMENT =
-            "ndrc\\.gov\\.cn|发展和改革|改革发展|发改委|发改";
-    private static final String HUMAN_RESOURCES =
-            "mohrss\\.gov\\.cn|(^|\\.)rst\\.|(^|\\.)rsj\\.|(^|\\.)rss\\.|(^|\\.)hrss\\.|人力资源|社会保障|人社";
 
     @Override
     public DAGType<Dataset<Row>> outputType() {
@@ -45,57 +43,72 @@ public class OfficialSiteCleanTransformNode extends DAGTransform<Dataset<Row>> {
         Dataset<Row> input = input(SparkTypes.DATASET);
         String urlField = options.at("/urlField").asText("url");
         String titleField = options.at("/titleField").asText("title");
-        if (!Arrays.asList(input.columns()).contains(urlField)) {
-            throw new IllegalArgumentException("输入数据缺少 URL 字段：" + urlField);
-        }
-        Column url = lower(trim(col(urlField).cast("string")));
-        Column titleValue = Arrays.asList(input.columns()).contains(titleField)
-                ? coalesce(col(titleField).cast("string"), lit(""))
-                : regexp_extract(url, "^https?://([^/]+)", 1);
-        Column title = lower(titleValue);
-        Column searchText = concat_ws(" ", url, title);
-        Column category = when(searchText.rlike(SCIENCE), "gov-tech")
-                .when(searchText.rlike(INDUSTRY), "gov-industry")
-                .when(searchText.rlike(DEVELOPMENT), "gov-development")
-                .when(searchText.rlike(HUMAN_RESOURCES), "gov-human-resources");
-        Column domain = regexp_extract(url, "^https?://([^/:]+)", 1);
-        Column rawPath = regexp_extract(url, "^https?://[^/]+([^?#]*)", 1);
-        Column firstDirectory = regexp_extract(rawPath, "^(/[^/]+/?)", 1);
-        Column path = when(length(rawPath).equalTo(0), lit("/"))
-                .when(rawPath.equalTo("/"), lit("/"))
-                .when(regexp_extract(rawPath, "^/([^/]*\\.[^/]+)$", 1).notEqual(""), lit("/"))
-                .when(length(firstDirectory).equalTo(0), lit("/"))
-                .otherwise(firstDirectory);
-        Dataset<Row> result = input
-                .withColumn("site_url", url)
-                .withColumn("site_title", title)
-                .withColumn("site_sub_category", category)
-                .withColumn("site_domain", domain)
-                .withColumn("site_path", path)
-                .filter(category.isNotNull())
-                .filter(domain.rlike("(^|\\.)gov\\.cn$|(^|\\.)gov\\.com\\.cn$"));
-        Column now = current_timestamp().cast("long");
-        return result.select(
-                coalesce(nullif(trim(titleValue), lit("")), col("site_domain")).alias("name"),
-                col("site_domain").alias("domain"),
-                col("site_path").alias("path"),
-                col("site_url").alias("url"),
-                lit("government").alias("category"),
-                col("site_sub_category").alias("sub_category"),
-                lit(0).alias("parent_id"),
-                lit(0).alias("level"),
-                lit("utf-8").alias("charset"),
-                lit("spark").alias("source"),
-                lit("fs_spider_index").alias("source_collection"),
-                lit(0L).alias("last_sync_time"),
-                lit(0).alias("sort"),
-                lit(1).alias("status"),
-                lit("").alias("description"),
-                now.alias("created_time"),
-                lit(0).alias("created_uid"),
-                now.alias("updated_time"),
-                lit(0).alias("updated_uid")
-        ).filter(col("url").isNotNull().and(length(col("url")).gt(0)));
+        SiteIndexes indexes = SiteIndexes.of(input.schema(), urlField, titleField);
+        FlatMapFunction<Row, Candidate> mapper = row -> {
+            Candidate candidate = map(row, indexes);
+            return null == candidate
+                    ? Collections.emptyIterator()
+                    : Collections.singletonList(candidate).iterator();
+        };
+        Dataset<Candidate> candidates = input.flatMap(mapper, Encoders.bean(Candidate.class));
+        MapFunction<Candidate, String> keyMapper = SiteEntryTransformSupport::groupKey;
+        KeyValueGroupedDataset<String, Candidate> grouped = candidates.groupByKey(
+                keyMapper, Encoders.STRING()
+        );
+        MapGroupsFunction<String, Candidate, Row> aggregator =
+                (key, values) -> aggregate(values, true);
+        return grouped.mapGroups(
+                aggregator,
+                Encoders.row(SITE_ENTRY_OUTPUT_SCHEMA)
+        );
     }
 
+    private static Candidate map(Row row, SiteIndexes indexes) {
+        String url = normalizeUrl(string(row, indexes.url));
+        String domain = urlHost(url);
+        if (!validUrl(url, domain) || !governmentDomain(domain)) return null;
+        String path = entryPath(url);
+        String title = cleanName(string(row, indexes.title));
+        String name = title.isEmpty() ? domain : title;
+        if (path.isEmpty() || path.length() > PATH_MAX_LENGTH
+                || name.length() > NAME_MAX_LENGTH) {
+            return null;
+        }
+
+        Candidate candidate = new Candidate();
+        candidate.setSourceId(stableId(url + "\n" + title));
+        candidate.setName(name);
+        candidate.setDomain(domain);
+        candidate.setPath(path);
+        candidate.setUrls(url);
+        candidate.setCategory("government");
+        candidate.setDescription("");
+        candidate.setCategoryRank(0);
+        candidate.setEnabledRank(0);
+        candidate.setSignalMask(languageSignal(title));
+        return candidate;
+    }
+
+    private static int languageSignal(String title) {
+        return hasChinese(title) ? SIGNAL_CHINESE : 0;
+    }
+
+    private static final class SiteIndexes implements Serializable {
+        private final int url;
+        private final int title;
+
+        private SiteIndexes(StructType schema, String urlField, String titleField) {
+            url = schema.fieldIndex(urlField);
+            title = Arrays.stream(schema.fieldNames()).anyMatch(titleField::equals)
+                    ? schema.fieldIndex(titleField)
+                    : -1;
+        }
+
+        private static SiteIndexes of(StructType schema, String urlField, String titleField) {
+            if (!Arrays.asList(schema.fieldNames()).contains(urlField)) {
+                throw new IllegalArgumentException("输入数据缺少 URL 字段：" + urlField);
+            }
+            return new SiteIndexes(schema, urlField, titleField);
+        }
+    }
 }

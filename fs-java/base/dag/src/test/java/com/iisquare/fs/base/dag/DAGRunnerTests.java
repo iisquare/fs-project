@@ -59,6 +59,30 @@ public class DAGRunnerTests {
         }
     }
 
+    /**
+     * 只有显式配置后才允许运行的节点，用于验证调试不会触碰目标节点之后的分支。
+     */
+    public static class RequiredOptionSinkNode extends DAGSink<Void> {
+
+        static final AtomicInteger CONFIGURED = new AtomicInteger(0);
+
+        @Override
+        public DAGType<Void> outputType() {
+            return DAGType.of(Void.class, "Void");
+        }
+
+        @Override
+        public boolean configure(JsonNode... configs) {
+            CONFIGURED.incrementAndGet();
+            return getOptions().at("/configured").asBoolean(false);
+        }
+
+        @Override
+        public Void process() {
+            return null;
+        }
+    }
+
     private static class TestRunner extends DAGRunner {
 
         TestRunner(JsonNode diagram, Map<String, Class<? extends DAGNode<?>>> nodes) {
@@ -86,6 +110,33 @@ public class DAGRunnerTests {
         Assert.assertNotNull("下游应收到配置节点输出", CollectSinkNode.received);
         Assert.assertTrue("下游应收到配置节点输出", CollectSinkNode.received.at("/flag").asBoolean());
         Assert.assertNull("配置节点不应出现在执行报告的数据节点中", execution.item("c1"));
+    }
+
+    /**
+     * 调试到目标节点即止，后续未配置节点不应参与校验、拓扑排序或配置。
+     */
+    @Test
+    public void debugIgnoresUnconfiguredDownstreamNodes() {
+        RequiredOptionSinkNode.CONFIGURED.set(0);
+        JsonNode diagram = DPUtil.parseJSON("{\"nodes\":["
+                + "{\"id\":\"source\",\"type\":\"CollectSink\",\"name\":\"source\",\"options\":{}},"
+                + "{\"id\":\"target\",\"type\":\"CollectSink\",\"name\":\"target\",\"options\":{}},"
+                + "{\"id\":\"downstream\",\"type\":\"RequiredOptionSink\",\"name\":\"downstream\",\"options\":{}}"
+                + "],\"edges\":["
+                + "{\"source\":\"source\",\"target\":\"target\"},"
+                + "{\"source\":\"target\",\"target\":\"downstream\"}"
+                + "]}");
+        Map<String, Class<? extends DAGNode<?>>> nodes = new LinkedHashMap<>();
+        nodes.put("CollectSink", CollectSinkNode.class);
+        nodes.put("RequiredOptionSink", RequiredOptionSinkNode.class);
+
+        DAGExecution execution = new TestRunner(diagram, nodes).debug("target").execute();
+
+        Assert.assertTrue("目标节点及上游应调试成功", execution.succeed());
+        Assert.assertNotNull("应执行调试目标节点", execution.item("target"));
+        Assert.assertNotNull("应执行调试目标节点的上游", execution.item("source"));
+        Assert.assertNull("不应执行后续节点", execution.item("downstream"));
+        Assert.assertEquals("后续未配置节点不应进入配置阶段", 0, RequiredOptionSinkNode.CONFIGURED.get());
     }
 
 }

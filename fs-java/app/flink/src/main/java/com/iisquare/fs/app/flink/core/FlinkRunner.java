@@ -50,7 +50,7 @@ public class FlinkRunner extends DAGRunner {
         this.environment = environment;
     }
 
-    public StreamExecutionEnvironment stream() {
+    public StreamExecutionEnvironment environment() {
         return environment;
     }
 

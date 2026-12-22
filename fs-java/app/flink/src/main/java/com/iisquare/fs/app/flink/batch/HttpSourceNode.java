@@ -54,7 +54,7 @@ public class HttpSourceNode extends DAGSource<DataStream<Row>> {
         Schema schema = schema(records);
         List<Row> rows = new ArrayList<>(records.size());
         for (JsonNode record : records) rows.add(schema.row(record));
-        return runner(FlinkRunner.class).stream()
+        return runner(FlinkRunner.class).environment()
                 .fromCollection(rows, schema.type())
                 .setParallelism(parallelism)
                 .name(getClass().getSimpleName());

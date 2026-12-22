@@ -108,13 +108,13 @@ public class JobService extends JPAServiceBase {
                 predicates.add(cb.equal(root.get("model"), DPUtil.parseString(param.get("model"))));
             }
             if (!DPUtil.empty(param.get("state"))) {
-                String state = DPUtil.parseString(param.get("state"));
-                if ("ACTIVE".equalsIgnoreCase(state)) {
-                    predicates.add(root.get("state").in(
-                            Job.STATE_SUBMITTING, Job.STATE_RUNNING,
-                            Job.STATE_PAUSED, Job.STATE_RECOVERING));
-                } else {
-                    predicates.add(cb.equal(root.get("state"), state));
+                Set<String> states = resolveStates(param.get("state"));
+                if (!states.isEmpty()) {
+                    if (states.size() == 1) {
+                        predicates.add(cb.equal(root.get("state"), states.iterator().next()));
+                    } else {
+                        predicates.add(root.get("state").in(states));
+                    }
                 }
             }
             if (!DPUtil.empty(param.get("triggerType"))) {
@@ -223,6 +223,22 @@ public class JobService extends JPAServiceBase {
             node.put("durationMs", 0L);
         }
         return node;
+    }
+
+    static Set<String> resolveStates(Object rawStates) {
+        Set<String> states = new LinkedHashSet<>();
+        for (String value : DPUtil.parseStringList(rawStates)) {
+            String state = value.trim();
+            if (state.isEmpty()) continue;
+            if ("ACTIVE".equalsIgnoreCase(state)) {
+                states.addAll(Arrays.asList(
+                        Job.STATE_SUBMITTING, Job.STATE_RUNNING,
+                        Job.STATE_PAUSED, Job.STATE_RECOVERING));
+            } else {
+                states.add(state);
+            }
+        }
+        return states;
     }
 
     private Map<Integer, String> deletionProtection(Collection<Integer> ids, List<Job> jobs) {

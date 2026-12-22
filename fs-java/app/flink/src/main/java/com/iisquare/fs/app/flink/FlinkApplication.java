@@ -22,22 +22,25 @@ import java.util.Map;
  */
 public class FlinkApplication {
 
+    /**
+     * 首个参数为 /bi/diagram/model 导出的本地 file:// 编排文件地址。
+     */
     public static void main(String... args) throws Exception {
         if (null == args || args.length == 0 || null == args[0] || args[0].isBlank()) {
-            throw new IllegalArgumentException("作业参数不能为空，需要传入编排快照地址或Base64内容");
+            throw new IllegalArgumentException("作业参数不能为空，需要传入本地编排导出文件的 file:// 地址");
         }
         execute(args[0], null);
     }
 
     /**
-     * 本地调试执行，默认限制 200 行；limit=0 表示不限制。
+     * 从本地 file:// 导出文件调试执行，默认限制 200 行；limit=0 表示不限制。
      */
     public static void debug(String uri) throws Exception {
         debug(uri, 200);
     }
 
     /**
-     * 本地调试执行；limit=0 表示不限制，正数最大限制 1000 行。
+     * 从本地 file:// 导出文件调试执行；limit=0 表示不限制，正数最大限制 1000 行。
      */
     public static void debug(String uri, int limit) throws Exception {
         execute(uri, Math.max(0, limit));
@@ -69,7 +72,7 @@ public class FlinkApplication {
         FlinkRunner runner = new FlinkRunner(environment, diagram, nodes);
         runner.execute();
         String jobName = diagram.at("/name").asText(FlinkApplication.class.getSimpleName());
-        runner.stream().execute(jobName);
+        runner.environment().execute(jobName);
     }
 
 }

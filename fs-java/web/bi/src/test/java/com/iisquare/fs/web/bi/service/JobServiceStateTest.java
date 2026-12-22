@@ -6,6 +6,9 @@ import com.iisquare.fs.web.bi.entity.Job;
 import org.junit.Assert;
 import org.junit.Test;
 
+import java.util.Arrays;
+import java.util.Set;
+
 public class JobServiceStateTest {
 
     @Test
@@ -49,6 +52,24 @@ public class JobServiceStateTest {
         Assert.assertEquals("LOST", lost.path("health").asText());
         Assert.assertTrue(paused.path("messageText").asText().contains("暂停"));
         Assert.assertTrue(lost.path("messageText").asText().contains("恢复"));
+    }
+
+    @Test
+    public void resolvesSingleAndMultipleStateFilters() {
+        Assert.assertEquals(Set.of(Job.STATE_FAILED),
+                JobService.resolveStates(Job.STATE_FAILED));
+        Assert.assertEquals(Set.of(Job.STATE_FINISHED, Job.STATE_FAILED, Job.STATE_LOST),
+                JobService.resolveStates(Arrays.asList(
+                        Job.STATE_FINISHED, Job.STATE_FAILED, Job.STATE_LOST, Job.STATE_FAILED)));
+        Assert.assertTrue(JobService.resolveStates(Arrays.asList("", "  ")).isEmpty());
+    }
+
+    @Test
+    public void expandsActiveAndCombinesItWithConcreteStates() {
+        Assert.assertEquals(Set.of(
+                        Job.STATE_SUBMITTING, Job.STATE_RUNNING,
+                        Job.STATE_PAUSED, Job.STATE_RECOVERING, Job.STATE_FINISHED),
+                JobService.resolveStates(Arrays.asList("ACTIVE", Job.STATE_FINISHED, Job.STATE_RUNNING)));
     }
 
     private ObjectNode job(String state, long syncedTime) {

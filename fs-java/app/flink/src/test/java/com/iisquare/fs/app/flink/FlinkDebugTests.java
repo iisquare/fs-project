@@ -101,7 +101,7 @@ public class FlinkDebugTests {
         public DataStream<JsonNode> process() {
             ObjectNode first = DPUtil.objectNode().put("message", "hello");
             ObjectNode second = DPUtil.objectNode().put("message", "world");
-            return runner(FlinkRunner.class).stream()
+            return runner(FlinkRunner.class).environment()
                     .fromCollection(Arrays.<JsonNode>asList(first, second), Types.GENERIC(JsonNode.class));
         }
     }

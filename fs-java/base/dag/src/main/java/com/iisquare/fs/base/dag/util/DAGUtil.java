@@ -4,15 +4,15 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iisquare.fs.base.core.util.DPUtil;
-import com.iisquare.fs.base.core.util.FileUtil;
 import com.iisquare.fs.base.core.util.ReflectUtil;
 import com.iisquare.fs.base.dag.core.DAGNode;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.net.URL;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.*;
 
 public class DAGUtil {
@@ -119,53 +119,199 @@ public class DAGUtil {
         return Class.forName(className);
     }
 
-    public static String loadFromUrl(String url) throws IOException {
-        InputStream inputStream = null;
-        InputStreamReader inputReader = null;
-        BufferedReader bufferReader = null;
-        String output = "";
-        try {
-            inputStream = new URL(url).openStream();
-            inputReader = new InputStreamReader(inputStream);
-            bufferReader = new BufferedReader(inputReader);
-            StringBuilder sb = new StringBuilder();
-            String text;
-            while ((text = bufferReader.readLine()) != null) {
-                sb.append(text);
-            }
-            output = sb.toString();
-        } catch (IOException ioException) {
-            throw ioException;
-        } finally {
-            FileUtil.close(bufferReader, inputReader, inputStream);
-        }
-        return output;
-    }
+    private static final String EXPORT_FORMAT = "fs-bi-diagram";
+    private static final int EXPORT_VERSION = 1;
 
-    public static JsonNode loadDiagramFromUrl(String url) throws IOException {
-        String result = loadFromUrl(url);
-        JsonNode json = DPUtil.parseJSON(result);
-        if (null == json) throw new RuntimeException("无法解析JSON配置：" + result);
-        if (0 != json.at("/code").asInt(-1)) {
-            throw new RuntimeException("配置状态异常：" + DPUtil.stringify(json));
-        }
-        return json.at("/data");
-    }
-
-    public static JsonNode loadDiagramFromFile(String url) throws IOException {
-        url = url.replaceFirst("file://", "");
-        JsonNode json = DPUtil.parseJSON(FileUtil.getContent(url));
-        if (null == json) throw new RuntimeException("无法解析JSON配置：" + url);
-        return json.at("/data");
-    }
-
+    /**
+     * 从本地导出文件加载 BI 计算编排。
+     *
+     * 只接受 /bi/diagram/model 导出的 {@code fs-bi-diagram} 文件，
+     * 并把界面画布格式转换为计算引擎使用的 nodes/edges 执行格式。
+     */
     public static JsonNode loadDiagram(String uri) throws IOException {
-        if(uri.startsWith("http")) return loadDiagramFromUrl(uri);
-        if(uri.startsWith("file")) return loadDiagramFromFile(uri);
-        if (uri.matches("^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{4}|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2}==)$")) {
-            uri = new String(Base64.getDecoder().decode(uri));
+        return loadDiagramFromFile(uri);
+    }
+
+    public static ObjectNode loadDiagramFromFile(String uri) throws IOException {
+        if (DPUtil.empty(uri)) throw new IllegalArgumentException("编排文件地址不能为空");
+        URI parsed;
+        try {
+            parsed = URI.create(uri.trim());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("编排文件地址不是有效的 file URI：" + uri, e);
         }
-        return DPUtil.parseJSON(uri);
+        if (!"file".equalsIgnoreCase(parsed.getScheme())) {
+            throw new IllegalArgumentException("仅支持加载本地 file:// 编排文件：" + uri);
+        }
+        Path path;
+        try {
+            path = Paths.get(parsed);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("无法解析本地编排文件地址：" + uri, e);
+        }
+        String content;
+        try {
+            content = Files.readString(path, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new IOException("读取编排文件失败：" + path, e);
+        }
+        if (!content.isEmpty() && content.charAt(0) == '\uFEFF') content = content.substring(1);
+        JsonNode json = DPUtil.parseJSON(content);
+        if (null == json || !json.isObject()) {
+            throw new IllegalArgumentException("编排文件不是有效的JSON对象：" + path);
+        }
+        return convertExport((ObjectNode) json, path);
+    }
+
+    /**
+     * 将导出快照转换为 DAGRunner 所需的执行结构。
+     */
+    private static ObjectNode convertExport(ObjectNode snapshot, Path source) {
+        String format = snapshot.path("format").asText("");
+        if (!EXPORT_FORMAT.equals(format)) {
+            throw new IllegalArgumentException("编排文件格式不受支持：" + source
+                    + "，需要 /bi/diagram/model 导出的 " + EXPORT_FORMAT + " 文件");
+        }
+        int version = snapshot.path("version").asInt(0);
+        if (version != EXPORT_VERSION) {
+            throw new IllegalArgumentException("编排文件版本不受支持：" + source
+                    + "，当前支持 version=" + EXPORT_VERSION + "，实际 version=" + version);
+        }
+        JsonNode content = snapshot.get("content");
+        if (null != content && content.isTextual()) {
+            content = DPUtil.parseJSON(content.asText());
+        }
+        if (null == content || !content.isObject() || !content.path("cells").isArray()) {
+            throw new IllegalArgumentException("编排文件缺少画布内容 content.cells：" + source);
+        }
+
+        ObjectNode diagram = DPUtil.objectNode();
+        diagram.put("name", snapshot.path("name").asText(""));
+        diagram.put("engine", snapshot.path("engine").asText(""));
+        diagram.put("model", snapshot.path("model").asText(""));
+        diagram.put("resourceAmount", Math.max(0, snapshot.path("resourceAmount").asInt(1)));
+        writeCheckpoint(diagram, snapshot);
+        convertCells(diagram, content.path("cells"));
+        return diagram;
+    }
+
+    private static void convertCells(ObjectNode diagram, JsonNode cells) {
+        ArrayNode nodes = diagram.putArray("nodes");
+        ArrayNode edges = diagram.putArray("edges");
+        ArrayNode jars = diagram.putArray("jars");
+        ArrayNode exports = diagram.putArray("exports");
+        List<JsonNode> edgeCells = new ArrayList<>();
+        Set<String> nodeIds = new LinkedHashSet<>();
+        Set<String> exportIds = new HashSet<>();
+
+        for (JsonNode cell : cells) {
+            if (!cell.isObject()) continue;
+            String shape = cell.path("shape").asText("");
+            if ("flow-edge".equals(shape)) {
+                edgeCells.add(cell);
+                continue;
+            }
+            String id = cell.path("id").asText("");
+            if (id.isBlank()) {
+                throw new IllegalArgumentException("编排节点缺少id");
+            }
+            if (nodeIds.contains(id) || exportIds.contains(id)) {
+                throw new IllegalArgumentException("编排节点id重复：" + id);
+            }
+            JsonNode data = cell.path("data");
+            String type = data.path("type").asText("");
+            if (type.isBlank()) {
+                throw new IllegalArgumentException("编排节点缺少data.type：" + id);
+            }
+            if ("GroupLayout".equals(type)) continue;
+            if ("ExportConfig".equals(type)) {
+                exportIds.add(id);
+                continue;
+            }
+            if ("ImportConfig".equals(type)) {
+                throw new IllegalArgumentException("本地调试不支持引用其他编排的子流程节点：" + id);
+            }
+            nodeIds.add(id);
+            JsonNode options = data.path("options");
+            ObjectNode node = nodes.addObject();
+            node.put("id", id);
+            node.put("type", type);
+            String name = data.path("name").asText("");
+            node.put("name", name.isBlank() ? id : name);
+            node.put("parallelism", data.path("parallelism").asInt(0));
+            node.put("parent", cell.path("parent").asText(""));
+            if (type.endsWith("Source") || type.endsWith("Transform") || type.endsWith("Sink")) {
+                node.put("kvConfigPrefix", data.path("kvConfigPrefix").asText(""));
+            }
+            node.set("options", options.isObject() ? options.deepCopy() : DPUtil.objectNode());
+            if ("Jar".equals(type)) {
+                String jarURI = options.path("jarURI").asText("");
+                if (!jarURI.isBlank()) jars.add(jarURI);
+            }
+        }
+
+        for (JsonNode cell : edgeCells) {
+            String source = cell.path("source").path("cell").asText("");
+            String target = cell.path("target").path("cell").asText("");
+            if (source.isBlank() || target.isBlank()) {
+                throw new IllegalArgumentException("连线缺少起点或终点：" + cell.path("id").asText(""));
+            }
+            if (exportIds.contains(source) || exportIds.contains(target)) {
+                if (exportIds.contains(target)) exports.add(target);
+                continue;
+            }
+            if (!nodeIds.contains(source) || !nodeIds.contains(target)) {
+                throw new IllegalArgumentException("连线引用了不存在的节点：" + source + " -> " + target);
+            }
+            edges.addObject().put("source", source).put("target", target);
+        }
+    }
+
+    /**
+     * 将导出文件中的扁平检查点字段还原为 FlinkApplication 使用的嵌套配置。
+     */
+    private static void writeCheckpoint(ObjectNode diagram, ObjectNode snapshot) {
+        ObjectNode checkpoint = diagram.putObject("checkpoint");
+        String path = snapshot.path("checkpointPath").asText("").trim();
+        boolean enabled = snapshot.has("checkpointEnabled")
+                ? truthy(snapshot.get("checkpointEnabled")) : !path.isBlank();
+        checkpoint.put("enabled", enabled);
+        checkpoint.put("explicitEnabled", enabled);
+        checkpoint.put("mode", "AT_LEAST_ONCE".equalsIgnoreCase(snapshot.path("checkpointMode").asText(""))
+                ? "AT_LEAST_ONCE" : "EXACTLY_ONCE");
+        checkpoint.put("path", path);
+        int interval = checkpointInt(snapshot, "checkpointInterval", 60000, 1000);
+        checkpoint.put("interval", interval);
+        checkpoint.put("timeout", checkpointInt(snapshot, "checkpointTimeout", 600000, 1000));
+        int minPause = checkpointInt(snapshot, "checkpointMinPause", 0, 0);
+        int maxConcurrent = minPause > 0
+                ? 1 : checkpointInt(snapshot, "checkpointMaxConcurrent", 1, 1);
+        checkpoint.put("minPause", minPause);
+        checkpoint.put("maxConcurrent", maxConcurrent);
+        checkpoint.put("tolerableFailures",
+                checkpointInt(snapshot, "checkpointTolerableFailures", 0, 0));
+        String retention = snapshot.path("checkpointRetention").asText("").trim();
+        checkpoint.put("retention", retention.isBlank() ? "RETAIN_ON_CANCELLATION" : retention);
+        checkpoint.put("unaligned", truthy(snapshot.get("checkpointUnaligned")));
+        checkpoint.put("maxRetained", checkpointInt(snapshot, "checkpointMaxRetained", 1, 1));
+        int backlogInterval = checkpointInt(
+                snapshot, "checkpointIntervalDuringBacklog", 0, 0);
+        if (backlogInterval > 0 && backlogInterval < interval) backlogInterval = interval;
+        checkpoint.put("intervalDuringBacklog", backlogInterval);
+    }
+
+    private static int checkpointInt(ObjectNode snapshot, String field, int fallback, int min) {
+        JsonNode value = snapshot.get(field);
+        if (null == value || value.isNull()) return fallback;
+        return Math.max(min, value.asInt(fallback));
+    }
+
+    private static boolean truthy(JsonNode value) {
+        if (null == value || value.isNull()) return false;
+        if (value.isBoolean()) return value.asBoolean();
+        if (value.isNumber()) return value.asInt() != 0;
+        String text = value.asText("").trim();
+        return "1".equals(text) || "true".equalsIgnoreCase(text);
     }
 
 }

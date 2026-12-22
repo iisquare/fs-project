@@ -51,7 +51,7 @@ public class PostgreSQLCaptureNode extends AbstractCDCSource<DataStream<String>>
         if (DPUtil.empty(slotName)) slotName = "fs_" + safe(DPUtil.empty(id) ? name : id);
         builder.slotName(slotName.length() > 63 ? slotName.substring(0, 63) : slotName);
         builder.debeziumProperties(properties);
-        return runner(FlinkRunner.class).stream()
+        return runner(FlinkRunner.class).environment()
                 .addSource(builder.build()).name(getClass().getSimpleName())
                 .setParallelism(parallelism);
     }

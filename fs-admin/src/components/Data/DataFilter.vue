@@ -5,6 +5,7 @@
  * @v-model  {FilterNode[]}  过滤条件树（双向绑定主值）
  * @prop     {FieldItem[]}   fields   - 可选字段列表，通过 v-model:fields 传入
  * @prop     {Boolean}       editable - 是否可编辑，默认 false，通过 v-model:editable 传入
+ * @prop     {Variable[]}    variables - 可选变量列表，由调用方按业务场景传入
  *
  * 过滤条件树节点结构 (FilterNode):
  *   关系节点: { type: 'RELATION', value: 'AND'|'OR', children: FilterNode[] }
@@ -15,11 +16,18 @@
  * @example
  * <data-filter v-model="filterTree" v-model:fields="schemaFields" v-model:editable="true" />
  */
+import type { PropType } from 'vue'
 import UIUtil from '@/utils/UIUtil'
 
 const model: any = defineModel()
 const fields = defineModel<Object[]>('fields', { default: () => [] })
 const editable = defineModel('editable', { type: Boolean, default: false })
+const props = defineProps({
+  variables: {
+    type: Array as PropType<Array<{ label: string; value: string }>>,
+    default: () => [],
+  },
+})
 
 const relations = [
   { label: '且', value: 'AND' },
@@ -45,11 +53,6 @@ const definitions = [
   { label: '字段', value: 'FIELD' },
   { label: '变量', value: 'VARIABLE' },
 ]
-const variables = [
-  { label: '用户主键', value: 'USER_ID' },
-  { label: '用户名称', value: 'USER_NAME' },
-]
-
 const handleRelation = () => {
   model.value.push({
     type: 'RELATION',
@@ -79,7 +82,7 @@ const handleDelete = (item: any, index: any) => {
             <el-option v-for="item in relations" :key="item.value" :value="item.value" :label="item.label" />
           </el-select>
         </div>
-        <data-filter v-model="item.children" :fields="fields" :editable="editable" />
+        <data-filter v-model="item.children" :fields="fields" :variables="props.variables" :editable="editable" />
       </div>
       <el-space v-if="item.type === 'FILTER'">
         <el-autocomplete v-model="item.field" placeholder="字段" :fetch-suggestions="query => UIUtil.fetchSuggestions(fields, query, 'name')" class="field-selector" clearable :disabled="!editable" />
@@ -89,7 +92,7 @@ const handleDelete = (item: any, index: any) => {
         <el-select v-model="item.definition" placeholder="" class="definition-selector" :disabled="!editable">
           <el-option v-for="item in definitions" :key="item.value" :value="item.value" :label="item.label" />
         </el-select>
-        <el-autocomplete v-model="item.value" v-if="item.definition === 'VARIABLE'" placeholder="变量" :fetch-suggestions="query => UIUtil.filterSuggestions(variables, query)" class="value-selector" clearable :disabled="!editable">
+        <el-autocomplete v-model="item.value" v-if="item.definition === 'VARIABLE'" placeholder="变量" :fetch-suggestions="query => UIUtil.filterSuggestions(props.variables, query)" class="value-selector" clearable :disabled="!editable">
           <template #default="{ item }">{{ item.value }} - {{ item.label }}</template>
         </el-autocomplete>
         <el-autocomplete v-model="item.value" v-else-if="item.definition === 'FIELD'" placeholder="字段" :fetch-suggestions="query => UIUtil.fetchSuggestions(fields, query, 'name')" class="value-selector" clearable :disabled="!editable" />

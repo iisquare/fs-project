@@ -52,7 +52,7 @@ public class MongoCaptureNode extends AbstractCDCSource<DataStream<String>> {
         if (options.has("scanFullChangelog")) {
             builder.scanFullChangelog(options.at("/scanFullChangelog").asBoolean(false));
         }
-        return runner(FlinkRunner.class).stream()
+        return runner(FlinkRunner.class).environment()
                 .addSource(builder.build()).name(getClass().getSimpleName())
                 .setParallelism(parallelism);
     }

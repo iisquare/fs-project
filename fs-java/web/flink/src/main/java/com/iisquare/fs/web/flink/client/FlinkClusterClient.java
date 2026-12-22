@@ -7,6 +7,7 @@ import com.iisquare.fs.base.core.util.ApiUtil;
 import com.iisquare.fs.base.core.util.DPUtil;
 import com.iisquare.fs.base.core.util.ProcessUtil;
 import com.iisquare.fs.base.core.util.RestUtil;
+import org.apache.flink.configuration.PipelineOptions;
 
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -64,12 +65,24 @@ public class FlinkClusterClient {
     public static Map<String, Object> submit(JsonNode content, String jobName, String diagramArg,
                                              Integer resourceAmount, String savepointPath,
                                              boolean allowNonRestoredState) {
+        return submit(content, jobName, diagramArg, resourceAmount,
+                savepointPath, allowNonRestoredState, List.of());
+    }
+
+    /**
+     * 提交远程作业。固定作业 JAR 保持原样，本次编排实际引用的节点 JAR
+     * 通过 Flink 用户代码 classpath 附加到 Driver、JobManager 和 TaskManager。
+     */
+    public static Map<String, Object> submit(JsonNode content, String jobName, String diagramArg,
+                                             Integer resourceAmount, String savepointPath,
+                                             boolean allowNonRestoredState,
+                                             List<String> nodeJarUris) {
         String submitType = content.at("/submitType").asText("rest");
         String rest = rest(content);
         if (DPUtil.empty(diagramArg)) return ApiUtil.result(2003, "编排参数不能为空", diagramArg);
         if ("command".equalsIgnoreCase(submitType)) {
             return submitByCommand(content, jobName, diagramArg, resourceAmount,
-                    savepointPath, allowNonRestoredState);
+                    savepointPath, allowNonRestoredState, nodeJarUris);
         }
         if (DPUtil.empty(rest)) return ApiUtil.result(2001, "REST地址不能为空", rest);
         String jar = content.at("/jar").asText("");
@@ -87,18 +100,9 @@ public class FlinkClusterClient {
         String filename = upload.json().at("/filename").asText("");
         String jarId = DPUtil.empty(filename) ? "" : filename.substring(filename.lastIndexOf('/') + 1);
         if (DPUtil.empty(jarId)) return ApiUtil.result(2007, "无法解析作业Jar标识", upload.body());
-        ObjectNode body = DPUtil.objectNode();
-        String entryClass = content.at("/entryClass").asText(ENTRY_CLASS);
-        body.put("entryClass", entryClass);
-        // Flink 2.2 将 JarRun 的 programArgs 字符串改为 programArgsList 字符串数组。
-        body.set("programArgsList", programArgs(content, diagramArg));
-        int para = parallelism(content, resourceAmount);
-        body.put("parallelism", Math.max(1, para));
-        body.put("jobId", UUID.randomUUID().toString().replace("-", ""));
-        if (!DPUtil.empty(savepointPath)) {
-            body.put("savepointPath", savepointPath);
-            body.put("allowNonRestoredState", allowNonRestoredState);
-        }
+        ObjectNode body = runRequestBody(
+                content, diagramArg, resourceAmount, savepointPath,
+                allowNonRestoredState, nodeJarUris);
         RestUtil.Response run = RestUtil.postJson(rest + "/jars/" + jarId + "/run", DPUtil.stringify(body));
         if (!run.succeed()) return ApiUtil.result(2008, "提交作业失败", run.toString());
         return ApiUtil.result(0, null, run.json());
@@ -106,13 +110,32 @@ public class FlinkClusterClient {
 
     private static Map<String, Object> submitByCommand(JsonNode content, String jobName, String diagramArg,
                                                        Integer resourceAmount, String savepointPath,
-                                                       boolean allowNonRestoredState) {
+                                                       boolean allowNonRestoredState,
+                                                       List<String> nodeJarUris) {
         String home = content.at("/home").asText("");
         String jar = content.at("/jar").asText("");
         if (DPUtil.empty(home)) return ApiUtil.result(2003, "安装目录不能为空", home);
         if (DPUtil.empty(jar)) return ApiUtil.result(2003, "作业Jar路径不能为空", jar);
         if (!new File(jar).isFile()) return ApiUtil.result(2004, "作业Jar文件不存在", jar);
+        List<String> command = runCommand(
+                content, diagramArg, resourceAmount, savepointPath,
+                allowNonRestoredState, nodeJarUris);
+        ProcessUtil.Result result = ProcessUtil.execute(command, null, TIMEOUT, "UTF-8");
+        if (!result.succeed()) return ApiUtil.result(2009, "命令行提交失败", result.output());
+        String jobId = regex(result.output(), "JobID\\s*[:：]?\\s*([0-9a-fA-F]+)", 1);
+        ObjectNode json = DPUtil.objectNode();
+        json.put("jobid", DPUtil.empty(jobId) ? UUID.randomUUID().toString().replace("-", "") : jobId);
+        json.put("output", result.output());
+        return ApiUtil.result(0, null, json);
+    }
+
+    private static List<String> runCommand(
+            JsonNode content, String diagramArg, Integer resourceAmount,
+            String savepointPath, boolean allowNonRestoredState,
+            List<String> nodeJarUris) {
         List<String> command = new ArrayList<>();
+        String home = content.at("/home").asText("");
+        String jar = content.at("/jar").asText("");
         String bin = DPUtil.empty(home) ? "flink" : (home + "/bin/flink");
         command.add(bin);
         command.add("run");
@@ -126,6 +149,10 @@ public class FlinkClusterClient {
             command.add(savepointPath);
             if (allowNonRestoredState) command.add("--allowNonRestoredState");
         }
+        for (String uri : normalizeJarUris(nodeJarUris)) {
+            command.add("-C");
+            command.add(uri);
+        }
         command.add("-c");
         command.add(content.at("/entryClass").asText(ENTRY_CLASS));
         int para = parallelism(content, resourceAmount);
@@ -135,13 +162,31 @@ public class FlinkClusterClient {
         for (JsonNode arg : programArgs(content, diagramArg)) {
             command.add(arg.asText());
         }
-        ProcessUtil.Result result = ProcessUtil.execute(command, null, TIMEOUT, "UTF-8");
-        if (!result.succeed()) return ApiUtil.result(2009, "命令行提交失败", result.output());
-        String jobId = regex(result.output(), "JobID\\s*[:：]?\\s*([0-9a-fA-F]+)", 1);
-        ObjectNode json = DPUtil.objectNode();
-        json.put("jobid", DPUtil.empty(jobId) ? UUID.randomUUID().toString().replace("-", "") : jobId);
-        json.put("output", result.output());
-        return ApiUtil.result(0, null, json);
+        return command;
+    }
+
+    private static ObjectNode runRequestBody(
+            JsonNode content, String diagramArg, Integer resourceAmount,
+            String savepointPath, boolean allowNonRestoredState,
+            List<String> nodeJarUris) {
+        ObjectNode body = DPUtil.objectNode();
+        body.put("entryClass", content.at("/entryClass").asText(ENTRY_CLASS));
+        // Flink 2.2 将 JarRun 的 programArgs 字符串改为 programArgsList 字符串数组。
+        body.set("programArgsList", programArgs(content, diagramArg));
+        int para = parallelism(content, resourceAmount);
+        body.put("parallelism", Math.max(1, para));
+        body.put("jobId", UUID.randomUUID().toString().replace("-", ""));
+        if (!DPUtil.empty(savepointPath)) {
+            body.put("savepointPath", savepointPath);
+            body.put("allowNonRestoredState", allowNonRestoredState);
+        }
+        List<String> jars = normalizeJarUris(nodeJarUris);
+        if (!jars.isEmpty()) {
+            // JarRun 会以固定作业 JAR 覆盖 pipeline.jars，附加 URL 必须放 classpaths。
+            body.putObject("flinkConfiguration").put(
+                    PipelineOptions.CLASSPATHS.key(), String.join(";", jars));
+        }
+        return body;
     }
 
     public static Map<String, Object> status(JsonNode content, String jobId) {
@@ -286,6 +331,35 @@ public class FlinkClusterClient {
     public static String diagramArg(String url, JsonNode diagram) {
         if (!DPUtil.empty(url)) return url;
         return Base64.getEncoder().encodeToString(DPUtil.stringify(diagram).getBytes());
+    }
+
+    /**
+     * 提取本次编排实际引用的远程节点 JAR，跳过本机 classpath 模式和重复地址。
+     */
+    public static List<String> nodeJarUris(JsonNode diagram) {
+        Set<String> result = new LinkedHashSet<>();
+        JsonNode nodes = diagram.at("/nodes");
+        if (nodes.isArray()) {
+            for (JsonNode node : nodes) {
+                if (!node.isObject() || !"Jar".equals(node.at("/type").asText())) continue;
+                JsonNode options = node.at("/options");
+                if (!options.isObject()) continue;
+                String uri = DPUtil.trim(options.at("/jarURI").asText(""));
+                if (!DPUtil.empty(uri)) result.add(uri);
+            }
+        }
+        return new ArrayList<>(result);
+    }
+
+    private static List<String> normalizeJarUris(List<String> values) {
+        Set<String> result = new LinkedHashSet<>();
+        if (null != values) {
+            for (String value : values) {
+                String uri = DPUtil.trim(value);
+                if (!DPUtil.empty(uri)) result.add(uri);
+            }
+        }
+        return new ArrayList<>(result);
     }
 
     static ArrayNode programArgs(JsonNode content, String diagramArg) {
